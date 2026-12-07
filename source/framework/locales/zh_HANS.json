@@ -59,7 +59,9 @@
     "The rig was built again": "绑定已重新构建",
     "The simulation is outdated": "模拟已过期",
     "The simulation was baked again": "模拟已重新烘焙",
-    "The simulation was deleted": "模拟已被删除"
+    "The simulation was deleted": "模拟已被删除",
+    "Driver \"{name}\" has a zero scale or display size; give it a nonzero size": "驱动 \"{name}\" 的缩放或显示尺寸为 0, 请给它一个非零尺寸",
+    "The records of \"{name}\" are incomplete; apply physics and bake again": "资产 \"{name}\" 的记录不完整, 请重新应用物理并烘焙"
   },
   "tooltips": {
     "Name of the preset": "预设名称",

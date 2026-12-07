@@ -49,7 +49,7 @@ ARMATURE_NODE_NAME = "Armature"
 # 场景里已有物体占用 Armature 这个名字时, 导出期间先把它临时改成这个名字
 ARMATURE_HOLD_NAME = "QD_Armature_Hold"
 
-# 破碎动画导出范围的取值: 整段模拟, 从第一块碎块起动开始, 自定义起止帧
+# 破碎动画导出范围的取值: 整段模拟, 从第一块碎块起动帧减去提前帧数开始, 自定义起止帧
 ANIM_RANGE_FULL = "FULL"
 ANIM_RANGE_BREAK = "BREAK"
 ANIM_RANGE_CUSTOM = "CUSTOM"

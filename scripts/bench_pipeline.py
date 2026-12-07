@@ -72,7 +72,8 @@ def measure(count):
     driver = add_driver(bpy.context, drivers.EXPLOSION, location=(0.0, 0.0, 2.0), frame=5)
     driver.scale = (2.0, 2.0, 2.0)
     bpy.context.view_layer.update()
-    baked = bake(bpy.context, [root], {})
+    # 显式给出帧范围: 模拟烘焙默认用第 0 到 90 帧, 不跟随场景帧范围, 直接传空配置会烘焙 91 帧
+    baked = bake(bpy.context, [root], {"frame_start": 0, "frame_end": FRAMES - 1})
     return {
         "seeds": count,
         "shards": len(result.shards),

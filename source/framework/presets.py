@@ -239,7 +239,7 @@ class QD_MT_presets(Menu):
     bl_translation_context = CONTEXT
 
     def draw(self, context):
-        """绘制菜单项; 目标工具由绘制方经布局上下文传入, 读不出目录时说明原因而不是显示成没有预设
+        """绘制菜单项; 目标工具由绘制方经布局上下文传入
 
         context Blender 上下文, 布局上下文里带有目标工具标识
         """
@@ -258,7 +258,7 @@ class QD_MT_presets(Menu):
         )
         save.tool_id, save.name = tool_id, owner.preset_name
         layout.separator()
-        # 目录读取失败 (权限, 路径) 时给出原因, 与"没有预设"区分开
+        # 目录读取失败 (权限, 路径) 时给出原因; names 留空, 下面仍会提示还没有预设
         try:
             names = preset_files.list_presets(preset_directory(tool_id))
         except (OSError, ValueError) as error:

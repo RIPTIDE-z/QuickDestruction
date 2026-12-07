@@ -63,7 +63,7 @@ def generate_fragments(context, sources, config, *, rng=None):
 
     config 可以只给一部分字段, 缺失字段取规格默认值, 未知字段直接拒绝
     输出集合由 collection_name 决定: 空名用当前集合, 否则按名查找或新建
-    use_cut_selected 开启时只切编辑模式里含选中面的部件, 其余部件按 cut_unsplit 原样成为碎块
+    use_cut_selected 开启时只切编辑模式里含选中面的部件, 其余部件按 cut_unsplit 原样成为碎块; 保留布尔修改器时不生效
     context Blender 上下文, 物体模式
     sources 源物体序列, 非网格物体被忽略, 网格按名称排序处理
     config 参数字典

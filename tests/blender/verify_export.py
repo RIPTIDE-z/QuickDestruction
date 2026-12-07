@@ -954,6 +954,190 @@ def main():
 
 
 # 全部场景, 按顺序逐个运行; 会重新打开文件的场景放在最后
+def case_merge_anchored():
+    """合并锚定碎块: 锚定与排除的碎块合成与源物体一致的一整块, 只用一根骨骼, 逐帧核对仍然通过"""
+    reset()
+    for action in list(bpy.data.actions):
+        bpy.data.actions.remove(action)
+    scene = bpy.context.scene
+    scene.render.fps, scene.render.fps_base = 24, 1.0
+    scene.frame_start, scene.frame_end = 1, 20
+    scene.use_gravity = True
+    scene.qd_settings.simulation.use_scene_range, scene.qd_settings.simulation.time_scale = (
+        True,
+        1.0,
+    )
+    source = cube("Src", half=1.0, location=(0.0, 0.0, 1.0))
+    seeds(source, 12, 0.9, 7)
+    result = generate_fragments(bpy.context, [source], {**FRACTURE, "collection_name": "Out"})
+    root = result.source_to_asset[source]
+    # 锚定底部: 最低的一批碎块设计上就不动
+    apply_physics(
+        bpy.context,
+        [root],
+        {"material": "CONCRETE", "activation": "FROZEN", "use_anchor_bottom": True},
+    )
+    blast = add_driver(
+        bpy.context,
+        drivers.EXPLOSION,
+        location=(0.0, 0.0, 1.5),
+        frame=3,
+        speed=5.0,
+        falloff="CONSTANT",
+        spread=0.0,
+        max_spin=0.0,
+    )
+    blast.scale = (3.0, 3.0, 3.0)
+    bpy.context.view_layer.update()
+    bake(bpy.context, [root], BAKE)
+
+    record = asset.sim_record(root)
+    anchored = record.get("anchored")
+    check("模拟记录里有锚定碎块序号", bool(anchored), str(anchored))
+
+    plain = build_rig(bpy.context, [root], {})
+    merged = build_rig(bpy.context, [root], {"merge_anchored": True})
+    check("两种构建都成功", len(plain) == 1 and len(merged) == 1)
+    check("合并后报告了被合并的碎块数", merged[0].merged == len(anchored), str(merged[0].merged))
+    check(
+        "合并后的骨骼数比不合并少",
+        merged[0].bones < plain[0].bones,
+        f"{merged[0].bones} 对 {plain[0].bones}",
+    )
+    check("合并后逐帧蒙皮核对通过", skin_error(root) < 1e-3, f"{skin_error(root):.2e}")
+    check("构建后没有临时名字残留", leftovers() == 0, str(leftovers()))
+
+    issues = check_rig(bpy.context, root, {"merge_anchored": True})
+    errors = [issue for issue in issues if issue.level == check_core.ERROR]
+    check("合并后检查没有错误", not errors, str([issue.code for issue in errors]))
+
+
+def case_anim_range():
+    """动画范围: 从起动帧开始与自定义范围都会裁剪并把关键帧平移到第 0 帧, 导出后场景不留改动"""
+    root, _shards = baked_asset(count=8)
+    build_rig(bpy.context, [root], {})
+    scene = bpy.context.scene
+    record = asset.rig_record(root)
+    first, last = record["frames"]
+    start = record.get("first_start")
+    check("绑定记录里有起动帧", start is not None, str(start))
+
+    with tempfile.TemporaryDirectory() as directory:
+        base = {"directory": directory, "engine": "UNREAL"}
+        full = export_fbx(bpy.context, root, {**base, "anim_range": "FULL"}, overwrite=True)
+        check("整段模拟写出一个文件", len(full) == 1, str(full))
+
+        # 从起动帧开始: 文件的第一帧就是开始破碎的那一帧
+        break_paths = export_fbx(
+            bpy.context, root, {**base, "anim_range": "BREAK", "break_lead": 0}, overwrite=True
+        )
+        check("从起动帧开始也写出一个文件", len(break_paths) == 1, str(break_paths))
+
+        # 提前帧数: 起动帧之前多留静止帧
+        lead_paths = export_fbx(
+            bpy.context, root, {**base, "anim_range": "BREAK", "break_lead": 2}, overwrite=True
+        )
+        check("带提前帧数也写出一个文件", len(lead_paths) == 1, str(lead_paths))
+
+        custom = export_fbx(
+            bpy.context,
+            root,
+            {**base, "anim_range": "CUSTOM", "range_start": first + 2, "range_end": last - 2},
+            overwrite=True,
+        )
+        check("自定义范围写出一个文件", len(custom) == 1, str(custom))
+
+        # 范围不合法: 起始晚于结束
+        try:
+            export_fbx(
+                bpy.context,
+                root,
+                {**base, "anim_range": "CUSTOM", "range_start": last, "range_end": first},
+                overwrite=True,
+            )
+            refused = False
+        except ExportError as error:
+            refused = "ends before it starts" in error.message
+        check("自定义范围起始晚于结束时被拒绝", refused)
+
+    # 导出后场景的帧范围与动作都没有被改动
+    check("导出后帧范围还原", (scene.frame_start, scene.frame_end) == (first, last))
+    check("导出后逐帧蒙皮核对仍然通过", skin_error(root) < 1e-3, f"{skin_error(root):.2e}")
+    check("改变范围不让绑定过期", asset.rig_record(root)["id"] == record["id"])
+
+
+def case_final_pose():
+    """终局姿态文件: 只有网格没有骨架, 含全部碎块, 姿态取导出范围的最后一帧"""
+    root, _shards = baked_asset(count=8)
+    build_rig(bpy.context, [root], {})
+
+    with tempfile.TemporaryDirectory() as directory:
+        config = {"directory": directory, "engine": "UNREAL", "export_final_pose": True}
+        paths = export_fbx(bpy.context, root, config, overwrite=True)
+        names = sorted(path.name for path in paths)
+        check("写出动画文件与终局姿态文件", names == ["Src.fbx", "Src_FinalPose.fbx"], str(names))
+        pose = next(path for path in paths if path.name.endswith("_FinalPose.fbx"))
+        check("终局姿态文件非空", pose.stat().st_size > 1000, str(pose.stat().st_size))
+        check("终局姿态文件写进导出记录", str(pose) in asset.export_record(root)["files"])
+
+        # 重新导入终局姿态文件: 只有网格, 没有骨架与动画
+        before_objects = set(bpy.data.objects)
+        bpy.ops.import_scene.fbx(filepath=str(pose))
+        imported = [obj for obj in bpy.data.objects if obj not in before_objects]
+        check(
+            "终局姿态只导入网格",
+            imported and all(obj.type == "MESH" for obj in imported),
+            str([o.type for o in imported]),
+        )
+        check("终局姿态没有骨架", not [obj for obj in imported if obj.type == "ARMATURE"])
+        check(
+            "终局姿态没有动作",
+            not [a for a in bpy.data.actions if a.name.startswith("Src_FinalPose")],
+        )
+        # 清理导入的物体, 不影响后面的用例
+        for obj in imported:
+            bpy.data.objects.remove(obj)
+
+    check("导出后逐帧蒙皮核对仍然通过", skin_error(root) < 1e-3, f"{skin_error(root):.2e}")
+
+    # 终局姿态文件被删除后导出状态变为已过期
+    with tempfile.TemporaryDirectory() as directory:
+        config = {"directory": directory, "engine": "UNREAL", "export_final_pose": True}
+        paths = export_fbx(bpy.context, root, config, overwrite=True)
+        pose = next(path for path in paths if path.name.endswith("_FinalPose.fbx"))
+        pose.unlink()
+        status = export_status(root)
+        check(
+            "终局姿态文件被删后导出已过期",
+            status.state == OUTDATED,
+            f"{status.state} {status.reason}",
+        )
+
+
+def case_multi_skeleton_swap():
+    """多骨架加原物体切换: 每个骨架写待机与破碎两个文件, 序号在后缀之前"""
+    root, _shards = baked_asset(count=24)
+    # 骨骼上限很小, 强制拆成多个骨架
+    build_rig(bpy.context, [root], {"max_bones_total": 24, "rig_mode": "SWAP", "idle_length": 3})
+    armatures, _meshes = export_parts(root)
+    check("骨骼上限把绑定拆成多个骨架", len(armatures) > 1, f"{len(armatures)} 个骨架")
+
+    with tempfile.TemporaryDirectory() as directory:
+        paths = export_fbx(
+            bpy.context, root, {"directory": directory, "engine": "UNREAL"}, overwrite=True
+        )
+        names = sorted(path.name for path in paths)
+        expected = sorted(
+            f"Src_{index:02d}_{suffix}.fbx"
+            for index in range(1, len(armatures) + 1)
+            for suffix in ("Idle", "Destruction")
+        )
+        check("每个骨架写待机与破碎两个文件", names == expected, str(names))
+        for path in paths:
+            check(f"{path.name} 非空", path.stat().st_size > 1000, str(path.stat().st_size))
+        check("全部文件写进导出记录", len(asset.export_record(root)["files"]) == len(paths))
+
+
 CASES = (
     case_build_basics,
     case_build_all_moving,
@@ -965,6 +1149,10 @@ CASES = (
     case_status,
     case_rig_ownership,
     case_export_files,
+    case_merge_anchored,
+    case_anim_range,
+    case_final_pose,
+    case_multi_skeleton_swap,
     case_round_trip,
     case_operators,
     case_file_names,

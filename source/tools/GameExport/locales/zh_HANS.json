@@ -49,7 +49,9 @@
     "Axes and Scale": "轴向与缩放",
     "Build the rig first in the Rig panel": "请先在绑定构建面板里构建绑定",
     "Exported {count} files to {directory}": "已导出 {count} 个文件到 {directory}",
-    "Name \"{name}\" is not ASCII; rename it or turn off ASCII Names Only in the rig settings": "名称“{name}”含有非 ASCII 字符；请改名，或在绑定设置里关闭“仅允许 ASCII 名称”"
+    "Name \"{name}\" is not ASCII; rename it or turn off ASCII Names Only in the rig settings": "名称“{name}”含有非 ASCII 字符；请改名，或在绑定设置里关闭“仅允许 ASCII 名称”",
+    "Skeleton \"{name}\" has no destruction action; build the rig again in the Rig panel": "骨架 \"{name}\" 没有破碎动作, 请在绑定构建面板重新构建",
+    "Cannot create the export directory {path}: {detail}": "无法创建导出目录 {path}: {detail}"
   },
   "tooltips": {
     "Export the whole simulation range, with the frame numbers it has.": "导出整段模拟范围，帧号保持原样。",

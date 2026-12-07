@@ -30,6 +30,8 @@ def reset(context, roots):
     roots 资产根集合序列
     返回 处理的碎块数
     """
+    # 复位的资产与成果是共享的记录: 被复制的资产或格式未知的集合直接拒绝, 不做部分清理
+    asset.validate(roots)
     scene = context.scene
     world = scene.rigidbody_world
     count = 0

@@ -58,14 +58,33 @@ class CreatedData:
         # 删除成功才清空记录 - 部分删除失败时下一次仍能过滤失效引用并重试
         self.graveyard.clear()
 
+    def _bury_rollback(self):
+        """回收待删列表里的数据; 它们没有被 track 登记, 只在这里删除
+
+        返回 失败时为第一个错误
+        """
+        failures = []
+        for item in self.graveyard:
+            try:
+                _ = item.name
+            except ReferenceError:
+                # 已经删除的数据只剩失效引用
+                continue
+            try:
+                bpy.data.batch_remove([item])
+            except Exception as error:
+                traceback.print_exc()
+                failures.append(error)
+        self.graveyard.clear()
+        return failures[0] if failures else None
+
     def rollback(self):
         """删除本次创建的数据; 已被替换或已经删除的项直接跳过
 
         全部条目都尝试后, 如果有失败则抛出第一个错误
         """
-        # 待删数据也登记在 ids 里, 由下面统一回收
-        self.graveyard.clear()
-        failures = []
+        first = self._bury_rollback()
+        failures = [] if first is None else [first]
         # 先删物体, 网格与集合随后才可能变成无用户状态而被安全回收
         for kind, items in self.ids.items():
             # 没有登记过的类别直接跳过, 不必访问对应的数据集合

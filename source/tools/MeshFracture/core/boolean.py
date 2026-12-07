@@ -13,10 +13,10 @@ import bmesh
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
+from ....common import geometry
 from ....common.blender_context import evaluated_mesh, mesh_edit
 from ....common.errors import require_finite
-from ....common.geometry import is_not_closed
-from ....common.hollow import RAY_DIRECTIONS, RAY_HITS
+from ....common.geometry import is_not_closed, point_inside
 from ..constants import WELD_SCALE_RATIO
 from ..errors import NON_FINITE_MESSAGE, IntersectionBoundsError, MeshFractureError
 
@@ -69,18 +69,7 @@ def source_shape(obj, depsgraph, source):
     返回 SourceShape
     """
     with evaluated_mesh(obj, depsgraph) as (evaluated, mesh):
-        return SourceShape(_world_tree(mesh, evaluated.matrix_world), source.tolerance)
-
-
-def _world_tree(mesh, matrix):
-    """网格在 matrix 下的世界坐标求交树
-
-    mesh 网格数据
-    matrix 世界矩阵
-    返回 BVHTree
-    """
-    vertices = [matrix @ vertex.co for vertex in mesh.vertices]
-    return BVHTree.FromPolygons(vertices, [tuple(polygon.vertices) for polygon in mesh.polygons])
+        return SourceShape(geometry.world_tree(mesh, evaluated.matrix_world), source.tolerance)
 
 
 def _world_volume(mesh, matrix):
@@ -99,27 +88,6 @@ def _world_volume(mesh, matrix):
         bm.free()
 
 
-def _crossings(shape, point, direction):
-    """沿一条射线数穿过封闭网格表面的次数
-
-    shape SourceShape
-    point 世界坐标的起点
-    direction 单位方向
-    返回 交点个数
-    """
-    hits, origin, last = 0, point.copy(), None
-    for _ in range(RAY_HITS):
-        location, _normal, index, _distance = shape.tree.ray_cast(origin, direction)
-        if location is None:
-            break
-        # 挪过交点后浮点误差仍可能再次命中同一个面, 这样的命中不计
-        if index != last:
-            hits += 1
-        last = index
-        origin = location + direction * shape.step
-    return hits
-
-
 def _inside(shape, point):
     """点是否在封闭网格里: 三条射线各数交点奇偶, 按多数票决定
 
@@ -127,8 +95,7 @@ def _inside(shape, point):
     point 世界坐标的点
     返回 在里面为真
     """
-    votes = sum(_crossings(shape, point, direction) % 2 for direction in RAY_DIRECTIONS)
-    return votes * 2 > len(RAY_DIRECTIONS)
+    return point_inside(shape.tree, point, shape.step)
 
 
 def misclassified(cell, mesh, matrix, shape):
@@ -151,7 +118,7 @@ def misclassified(cell, mesh, matrix, shape):
         claimed_inside = True
     else:
         claimed_inside = False
-    cell_tree = _world_tree(cell.data, cell_matrix)
+    cell_tree = geometry.world_tree(cell.data, cell_matrix)
     # 表面相交却得到空结果或整块结果, 一定判错了
     if cell_tree.overlap(shape.tree):
         return True

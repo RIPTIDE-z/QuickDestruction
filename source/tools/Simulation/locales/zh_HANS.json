@@ -40,7 +40,9 @@
     "Add Ground": "添加预设地面",
     "Added a ground with its top at height {top:.2f}": "已添加地面，顶面高度 {top:.2f}",
     "Moved the ground to height {top:.2f}": "已把地面对齐到高度 {top:.2f}",
-    "The selected assets have no shards": "所选资产没有碎块"
+    "The selected assets have no shards": "所选资产没有碎块",
+    "Shard \"{name}\" has NLA tracks; clear them before simulating": "碎块 \"{name}\" 带有 NLA 轨道, 模拟前请先清除",
+    "Shard \"{name}\" has drivers on its transform; remove them before simulating": "碎块 \"{name}\" 的变换上有驱动器, 模拟前请先移除"
   },
   "tooltips": {
     "Simulate fractured assets with their drivers and bake the motion": "让破碎资产在驱动作用下进行模拟，并烘焙出运动",

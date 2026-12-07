@@ -34,7 +34,7 @@ FACE_SHARD_ATTRIBUTE = "qd_shard_face"
 VERIFY_FRAMES = 6
 # 蒙皮顶点与碎块动画给出的世界顶点之间的容差下限, Blender 单位; 实际容差还要加上不动阈值带来的误差
 VERIFY_TOLERANCE = 1e-4
-# 判断碎块"从哪一帧开始动"用的位移, Blender 单位, 用于结算时间提示
+# 判断碎块"从哪一帧开始动"用的位移, Blender 单位, 用于结算时间提示与游戏导出按起动帧裁剪动画范围
 MOTION_START_EPSILON = 1e-4
 # 最后一次起动之后至少要留的秒数, 不足时提示碎块可能还没落定
 SETTLE_SECONDS = 1.0

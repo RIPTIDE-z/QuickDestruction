@@ -74,9 +74,9 @@ uv run pytest
 | `verify_uv_split.py` | 后台 Blender | 按 UV 岛拆分（合成薄壳）：小碎片配对、同心环的侧壁、并入不封闭部件不被桥接、衬里与重合双面不配对、三层只选一层、缺口碎块的提示、编辑模式失败后恢复、大网格耗时、侧壁长条 UV（每段一条、长度等于裂缝、宽度等于壳厚、密度均匀、互不重叠、写进每个 UV 层、盒投影跳过） |
 | `verify_ui_draw.py` | 真实界面，不能加 `-b`，需要 `--enable-event-simulate` 才能发真实的 Esc | 全部面板、子面板与弹出面板绘制不抛错，折叠状态正确（按页切换的工具逐页切换，每页子面板都由 Blender 绘制），绘制期不写 ID 数据，源网格问题对话框，模态烘焙的启动、推进、完成与运行锁释放，计划预览的真实绘制，烘焙中按 Esc、载入文件与停用插件时的撤回与资源释放；步骤按顺序执行，等烘焙真正结束再核对 |
 
-- **单元测试**：只导入不依赖 Blender 的模块。虚拟环境装了类型桩后，`import bpy` 也能成功，这不能当作脱离 Blender 的证明。
-- **Blender 测试**：后台脚本共用 `tests/blender/harness.py`，界面脚本有独立计时和绘制检查。通过需同时满足退出码 0 与 `ALL PASS`。测试覆盖所列场景，不证明所有输入正确。
-- **界面测试**：绘制入口由 `registration.TOOLS` 推导，新增工具会自动纳入。
+- 单元测试只导入不依赖 Blender 的模块。虚拟环境装了类型桩后，`import bpy` 也能成功，这不能当作脱离 Blender 的证明。
+- 后台脚本共用 `tests/blender/harness.py`，界面脚本有独立计时和绘制检查。通过需同时满足退出码 0 与 `ALL PASS`。测试覆盖所列场景，不证明所有输入正确。
+- 界面测试的绘制入口由 `registration.TOOLS` 推导，新增工具会自动纳入。
 
 ## 测速
 
@@ -109,5 +109,5 @@ uv run pytest
 
 不能仅凭 `install-file` 的退出码判断安装成功。以验证判据全部通过、`INSTALL SUCCEEDED` 和退出码 0 为准；打包或验证失败输出 `INSTALL FAILED`，退出码为 1。
 
-- **预设**：存放在扩展用户目录，重装不会丢失。
-- **单独打包**：运行 `& $blender -c extension build --source-dir=./source`，ZIP 生成在仓库根目录。
+- 预设存放在扩展用户目录，重装不会丢失。
+- 单独打包时运行 `& $blender -c extension build --source-dir=./source`，ZIP 生成在仓库根目录。

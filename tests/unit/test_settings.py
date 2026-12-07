@@ -90,8 +90,8 @@ def test_pipeline_predicates(debug, split, vgroup, sharp):
         use_sharp_edges=sharp,
     )
     assert settings.bakes_booleans(owner) == (not debug)
-    assert settings.uses_interior(owner) == (vgroup or sharp)
-    assert settings.finishes_interior(owner) == ((not debug) and (vgroup or sharp))
+    # 断面面属性是资产契约, 烘焙了布尔结果就一定要写, 与顶点组和锐边的开关无关
+    assert settings.finishes_interior(owner) == (not debug)
     assert settings.splits_islands(owner) == ((not debug) and split)
 
 

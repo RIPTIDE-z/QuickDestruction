@@ -253,10 +253,10 @@ def _draw_range(layout, context, obj):
 
 
 def _draw_hint(layout, role):
-    """路径与区域角色没有半径可显示, 按角色给出调整方式的提示
+    """路径与弹道角色没有半径可显示, 按角色给出调整方式的提示
 
     layout 要绘制到的布局
-    role 驱动角色
+    role 驱动角色, 只可能是曲线方向或弹道
     """
     if role == drivers.CURVE_FLOW:
         layout.label(
@@ -288,7 +288,7 @@ def _draw_driver(layout, context, obj):
         column.separator()
         draw_fields(column, params, drivers.DRIVER_SCHEMA, group, _always)
     column.separator()
-    # 有半径的角色显示半径; 路径与区域给出调整方式的提示
+    # 有半径的角色显示半径; 路径与弹道给出调整方式的提示
     if params.role in RANGE_ROLES:
         _draw_range(column, context, obj)
     else:

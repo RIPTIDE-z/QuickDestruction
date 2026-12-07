@@ -1,4 +1,4 @@
-"""网格几何量 - 封闭性判定, 带符号体积与体积质心, 凸包体积
+"""网格几何量 - 封闭性判定, 带符号体积与体积质心, 凸包体积, 射线奇偶的内外判定
 
 网格破碎的求解策略与物理设置的质量计算共用
 """
@@ -8,6 +8,70 @@ from mathutils import Vector
 
 # 体积相对包围盒立方的下限: 低于它视为退化, 质心不可信
 DEGENERATE_RATIO = 1e-9
+# 判断点在不在网格里时的三条射线方向: 都不与坐标轴对齐, 彼此也不平行; 按多数票决定, 一条射线恰好擦过棱时不会判错
+RAY_DIRECTIONS = tuple(
+    Vector(direction).normalized()
+    for direction in (
+        (0.5773, 0.5774, 0.5776),
+        (-0.6113, 0.4987, 0.6143),
+        (0.4027, -0.7109, 0.5767),
+    )
+)
+# 一条射线最多数的交点个数, 防止退化几何让射线反复命中同一处
+RAY_HITS = 256
+# 射线越过命中点的距离 = 网格包围盒对角线乘以该比例, 防止浮点误差让射线反复命中同一个面
+RAY_STEP_RATIO = 1.0e-5
+# 射线步长的下限, 包围盒极小时防止步长退化成零
+RAY_STEP_MIN = 1.0e-9
+
+
+def world_tree(mesh, matrix):
+    """网格按世界矩阵变换后的求交树, 顶点与法线都在世界坐标里
+
+    BVHTree.FromObject 返回的是物体的局部坐标, 与世界坐标的查询点混用会整体错位, 所以这里自己变换顶点
+    mesh 网格数据, 顶点是局部坐标
+    matrix 网格所属物体的世界矩阵
+    返回 BVHTree
+    """
+    from mathutils.bvhtree import BVHTree
+
+    vertices = [matrix @ vertex.co for vertex in mesh.vertices]
+    return BVHTree.FromPolygons(vertices, [tuple(polygon.vertices) for polygon in mesh.polygons])
+
+
+def ray_step(diagonal):
+    """按包围盒对角线求射线越过命中点的距离
+
+    diagonal 网格包围盒对角线
+    返回 步长, 不小于 RAY_STEP_MIN
+    """
+    return max(diagonal * RAY_STEP_RATIO, RAY_STEP_MIN)
+
+
+def point_inside(tree, point, step, counts=None):
+    """点是否在封闭网格里: 三条射线各数交点奇偶, 按多数票决定
+
+    切割的内外复核, 部件重叠检测与壳体朝向判定都用这一个判定
+    tree 网格的求交树, 顶点与 point 同在它的坐标系里
+    point 要判断的点
+    step 射线越过命中点的距离, 用 ray_step 按包围盒尺度求出
+    counts 可选的函数 counts(面序号) -> 是否计入穿越; 缺省时全部计入
+    返回 在里面为真
+    """
+    votes = 0
+    for direction in RAY_DIRECTIONS:
+        crossings, last, origin = 0, None, point.copy()
+        for _ in range(RAY_HITS):
+            location, _normal, face, _distance = tree.ray_cast(origin, direction)
+            if location is None:
+                break
+            # 挪过交点后浮点误差仍可能再次命中同一个面, 这样的命中也不计
+            if face != last and (counts is None or counts(face)):
+                crossings += 1
+            last = face
+            origin = location + direction * step
+        votes += crossings % 2
+    return votes * 2 > len(RAY_DIRECTIONS)
 
 
 def is_not_closed(bm):

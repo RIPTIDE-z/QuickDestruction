@@ -209,7 +209,7 @@ def test_driver_contract_matches_the_tool():
 
 
 def test_digest_ignores_float_noise_but_sees_changes():
-    """摘要按 6 位有效数字比较: 末位噪声不变, 真正的改动会变"""
+    """摘要按 1e-6 的绝对精度量化: 末位噪声不变, 真正的改动会变"""
     base = drivers.digest([driver()])
     assert drivers.digest([driver(speed=8.0 + 1e-12)]) == base
     assert drivers.digest([driver(speed=9.0)]) != base

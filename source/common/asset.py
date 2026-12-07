@@ -24,6 +24,9 @@ GAP_MARK = "_qd_gap"
 HOLLOW_MARK = "_qd_hollow"
 # 根集合上的物理生效记录: 应用物理时实际使用的配置与修订号
 PHYSICS_MARK = "_qd_physics"
+# 根集合上的物理修订号计数器: 只增不减, 移除物理时也不清空
+# 模拟成果记下应用时的修订号, 移除后重新应用若又从 1 开始, 两次修订号相同会让状态误报"输入未变"
+PHYSICS_REV_MARK = "_qd_physics_rev"
 # 根集合上的模拟成果记录: 所属会话与当时的物理修订号
 SIM_MARK = "_qd_sim"
 # 根集合上的模拟成果动作, ID 指针型自定义属性; 它同时让动作在没有碎块使用时也不会被保存时丢弃
@@ -226,6 +229,7 @@ def make_unique(root):
     # 复制品不继承原资产的各阶段成果, 需要重新应用
     for key in (
         PHYSICS_MARK,
+        PHYSICS_REV_MARK,
         SIM_MARK,
         SIM_ACTION_MARK,
         RIG_MARK,
@@ -233,6 +237,11 @@ def make_unique(root):
         EXPORT_MARK,
     ):
         root.pop(key, None)
+    # 碎块的静止姿态也要清掉: 副本被挪动后重新应用物理时, 物理设置见到已有记录就不再刷新,
+    # 模拟会按副本挪动之前的位置起算
+    for obj in root.all_objects:
+        if shards.asset_of(obj) == new_id:
+            shards.clear_rest(obj)
     return new_id
 
 
@@ -371,6 +380,17 @@ def physics_record(root):
     return _record(root, PHYSICS_MARK)
 
 
+def next_physics_rev(root):
+    """取下一个物理修订号: 在根集合自己的计数器上递增, 移除物理后也不会回到旧值
+
+    root 资产根集合
+    返回 新的修订号, 从 1 开始
+    """
+    rev = int(root.get(PHYSICS_REV_MARK, 0)) + 1
+    root[PHYSICS_REV_MARK] = rev
+    return rev
+
+
 def set_physics_record(root, record):
     """写入资产的物理生效记录
 
@@ -383,6 +403,7 @@ def set_physics_record(root, record):
 def clear_physics_record(root):
     """移除物理生效记录; 依赖它的模拟成果随之失效
 
+    修订号计数器保留, 重新应用物理时拿到的是更大的修订号
     root 资产根集合
     """
     root.pop(PHYSICS_MARK, None)

@@ -30,10 +30,10 @@ def _distance_shrink(scale):
 
 
 def effective_margin(margin, snapshot):
-    """实际使用的切面内缩量: 设置值, 但不超过源物体包围盒对角线乘 MARGIN_DIAGONAL_RATIO
+    """实际使用的切面内缩量: 设置值, 但不超过被切物体包围盒对角线乘 MARGIN_DIAGONAL_RATIO
 
     margin 设置的内缩量
-    snapshot BooleanSource
+    snapshot BooleanSource; 首次切割时它来自只含要切部件的操作数副本, 对角线可能小于整个源物体
     返回 内缩量, 世界单位
     """
     return min(margin, snapshot.diagonal * MARGIN_DIAGONAL_RATIO)

@@ -232,6 +232,8 @@ def _refresh(context, settings):
         )
     except DomainError:
         # 资产的输入不满足 (例如弹道的源物体已删除): 预览什么也不画, 报错由烘焙时给出
+        # 失败不写进缓存键: 输入修好之后下一次重绘要重新试, 否则同一次会话里永远画不出来
+        STATE["key"] = None
         return None
     if STATE["lines"]:
         # 每条线段两个端点, 颜色按端点各存一份

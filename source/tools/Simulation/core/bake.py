@@ -1,4 +1,4 @@
-"""烘焙流程 - 写入会话设置与交接关键帧, 逐帧推进并采样, 写成烘焙动作, 校验后提交
+"""烘焙流程 - 写入会话设置与交接关键帧, 逐帧推进并采样, 写成烘焙动作后提交
 
 两阶段提交: 推进期间碎块使用临时动作, 旧成果原样保留
 全部成功后才换上新动作并删除旧成果与基于它构建的绑定
@@ -6,6 +6,7 @@
 撤回时参与的碎块也随之移出刚体世界; result 记录对碎块动画与位姿的改动, 只在失败或取消时撤回
 """
 
+import traceback
 import uuid
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -372,17 +373,16 @@ def _anchored_ordinals(session):
     return ordinals
 
 
-def _commit(session, finals, pending, moved, flights, result):
-    """写入会话与资产的模拟记录, 删除临时动作, 最后删除各资产的旧成果动作
+def _commit(session, finals, moved, result):
+    """写入会话与资产的模拟记录, 让各资产指向新成果动作
 
-    删除动作放在最后: 之前任一步失败都能按写前快照恢复, 旧成果还在
+    这里只写记录, 不删除任何东西: 旧成果动作与旧绑定留到提交之后由 _discard_old 删除,
+    删除中途失败时新成果已经生效, 场景不会停在既丢旧成果又没有新成果的状态
     session 模拟会话
     finals {资产标识: 新成果动作}
-    pending {资产标识: 临时动作}
     moved {资产标识: 动过的碎块数}
-    flights 本次新建的飞行动作列表
-    result 对碎块动画与位姿的改动快照
-    返回 会话标识
+    result 对碎块动画与位姿的改动快照, 提交中途失败时恢复记录
+    返回 (会话标识, [(旧成果动作, 资产标识), ...])
     """
     _remember_records(session, result)
     run_id = uuid.uuid4().hex
@@ -407,19 +407,46 @@ def _commit(session, finals, pending, moved, flights, result):
         asset.set_sim_result(root, record, finals[asset_id])
     run = {"assets": revisions, **session.signatures, "settings": session.settings}
     asset.add_run(session.scene, run_id, run)
+    return run_id, old_actions
+
+
+def _discard_old(session, finals, pending, flights, old_actions):
+    """提交之后清理旧数据: 临时动作, 没重建的飞行动作, 旧成果动作与基于它的绑定
+
+    每一步单独捕获异常: 清理失败只留下无用的旧数据, 不能让已经提交的新成果被撤回
+    session 模拟会话
+    finals {资产标识: 新成果动作}
+    pending {资产标识: 临时动作}
+    flights 本次新建的飞行动作列表
+    old_actions [(旧成果动作, 资产标识), ...]
+    """
     for action in pending.values():
-        bpy.data.actions.remove(action)
-    for action in flight.stale(flights):
-        bpy.data.actions.remove(action)
+        _remove_action(action)
+    for action in flight.stale(session.scene, flights):
+        _remove_action(action)
     for action, asset_id in old_actions:
         # 旧成果动作不是新动作, 且确实属于本插件与这个资产, 才能删除
         stale = action is not None and action not in finals.values()
         if stale and asset.owned(action, asset_id, STAGE):
-            bpy.data.actions.remove(action)
-    # 新成果取代旧成果后, 基于旧成果构建的绑定与导出集合不再对应碎块动画, 同样放在最后删除
+            _remove_action(action)
+    # 新成果取代旧成果后, 基于旧成果构建的绑定与导出集合不再对应碎块动画, 同样删除
     for root in session.roots:
-        asset.discard_rig(root)
-    return run_id
+        try:
+            asset.discard_rig(root)
+        except Exception:
+            # 绑定清理失败只留下过期的导出集合, 状态判定会把它报为已过期
+            traceback.print_exc()
+
+
+def _remove_action(action):
+    """删除一个动作, 失败时只打印堆栈
+
+    action 要删除的动作
+    """
+    try:
+        bpy.data.actions.remove(action)
+    except Exception:
+        traceback.print_exc()
 
 
 def _finish(session, temp, result, tracker, committed, original_frame):
@@ -456,10 +483,12 @@ def bake_steps(context, roots, values):
         samples, rehandoffs = yield from _run(session)
         finals, moved = _write_results(session, samples, tracker)
         flights = flight.write(session, tracker, result)
-        run_id = _commit(session, finals, pending, moved, flights, result)
+        run_id, old_actions = _commit(session, finals, moved, result)
         committed = True
     finally:
         _finish(session, temp, result, tracker, committed, original_frame)
+    # 提交之后才清理旧数据: 清理失败只留下无用的旧数据, 不影响已经生效的新成果
+    _discard_old(session, finals, pending, flights, old_actions)
     frames = session.frame_end - session.frame_start + 1
     return SimulationResult(
         run_id=run_id,

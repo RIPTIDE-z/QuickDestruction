@@ -31,7 +31,16 @@ def package_parts(path):
 
 
 def imported_modules(path, tree):
-    """文件导入的全部 source 内模块, 相对导入换算成绝对名"""
+    """文件导入的全部 source 内模块, 相对导入换算成绝对名
+
+    三种写法都要认出来, 否则分层检查会漏报:
+        from source import framework    记录成 source.framework, 不能只记 source
+        import source.tools.Rig.api     别名不影响模块名
+        importlib.import_module("source.tools.X") 与 __import__("source.tools.X") 按字符串实参记录
+    path 源码文件
+    tree 它的语法树
+    返回 绝对模块名列表
+    """
     package = package_parts(path)
     found = []
     for node in ast.walk(tree):
@@ -41,11 +50,40 @@ def imported_modules(path, tree):
                 module = [*base, *(node.module.split(".") if node.module else [])]
             else:
                 module = node.module.split(".") if node.module else []
-            if module and module[0] == "source":
-                found.append(".".join(module))
+            if not module or module[0] != "source":
+                continue
+            found.append(".".join(module))
+            # from source import framework 与 from source.tools import Rig: 每个名字都是被导入的子模块
+            found.extend(".".join([*module, alias.name]) for alias in node.names)
         elif isinstance(node, ast.Import):
-            found.extend(alias.name for alias in node.names if alias.name.startswith("source."))
+            found.extend(alias.name for alias in node.names if alias.name.split(".")[0] == "source")
+        elif isinstance(node, ast.Call):
+            # 动态导入只认字符串字面量; 拼接出来的名字无从判断, 留给人工审阅
+            found.extend(_dynamic_modules(node))
     return found
+
+
+def _dynamic_modules(node):
+    """一次调用里用字符串字面量写出的 source 内模块名
+
+    node ast.Call 节点
+    返回 模块名列表
+    """
+    func = node.func
+    name = None
+    if isinstance(func, ast.Name):
+        name = func.id
+    elif isinstance(func, ast.Attribute):
+        name = func.attr
+    if name not in ("import_module", "__import__"):
+        return []
+    modules = []
+    for arg in node.args:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            parts = arg.value.split(".")
+            if parts[0] == "source":
+                modules.append(arg.value)
+    return modules
 
 
 def docstring_nodes(tree):

@@ -59,7 +59,9 @@
     "{count} anchored shards merged into one piece": "{count} 块锚定碎块已合并成整体",
     "The simulation has no anchor record; bake it again to merge anchored shards": "模拟成果里没有锚定记录；请重新烘焙后再合并锚定碎块",
     "The source object of \"{name}\" was deleted; merging anchored shards needs it": "资产“{name}”的源物体已被删除；合并锚定碎块需要它",
-    "Merging the anchored shards of {name} produced no geometry": "合并“{name}”的锚定碎块没有得到任何几何"
+    "Merging the anchored shards of {name} produced no geometry": "合并“{name}”的锚定碎块没有得到任何几何",
+    "A shard has a zero scale; fix its rest pose before building the rig": "有碎块的缩放为 0, 请先修正它的静止姿态再构建绑定",
+    "The shards show up after the last simulated frame; lower the show frame and build again": "碎块出现帧晚于模拟的最后一帧, 请调早出现帧后重新构建"
   },
   "tooltips": {
     "Build a skeleton and skinned meshes from the baked simulation of the selected assets; press Esc to cancel and restore the scene": "根据选中资产烘焙好的模拟建立骨架与蒙皮网格；按 Esc 取消并恢复场景",

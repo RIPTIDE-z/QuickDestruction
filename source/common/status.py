@@ -42,7 +42,7 @@ def physics_status(root):
     # 没有生效记录说明还没应用过物理
     if record is None:
         return Status(NONE)
-    # 资产被复制或碎块路径重复时无法列出碎块, 直接判为不可用
+    # 碎块路径重复时无法列出碎块, 直接判为不可用
     try:
         pieces = asset.shards_of(root)
     except asset.AssetError:
@@ -105,7 +105,7 @@ def _hash(parts):
 
 
 def scene_signature(scene):
-    """影响模拟结果的场景设置: 帧率, 帧率基数, 单位比例与重力
+    """影响模拟结果的场景设置: 帧率, 帧率基数, 单位比例, 重力向量与重力开关
 
     scene 场景
     返回 摘要字符串
@@ -123,6 +123,7 @@ def environment_signature(scene):
 
     用 matrix_basis 而不是 matrix_world: 动力学刚体的世界矩阵随模拟逐帧变化,
     自身变换不受模拟影响
+    启用开关与动画开关也计入: 它们改变碰撞与起动受阻的判定, 改了之后成果必须重烘
     scene 场景
     返回 摘要字符串; 没有刚体世界时为空串
     """
@@ -141,7 +142,15 @@ def environment_signature(scene):
         values = (
             ()
             if body is None
-            else (body.type, body.collision_shape, body.mass, body.friction, body.restitution)
+            else (
+                body.type,
+                body.collision_shape,
+                body.enabled,
+                body.kinematic,
+                _number(body.mass),
+                _number(body.friction),
+                _number(body.restitution),
+            )
         )
         parts.append(f"{obj.name}:{matrix}:{values}")
     return _hash(parts)
@@ -166,7 +175,7 @@ def _run_partners_changed(run, run_id):
     返回 有变化为真
     """
     index = asset.roots_by_id()
-    for asset_id, revision in run["assets"].items():
+    for asset_id, revision in run.get("assets", {}).items():
         roots = index.get(asset_id)
         record = asset.physics_record(roots[0]) if roots else None
         # 资产不在了, 或物理重新应用过 (修订号不同)
@@ -185,17 +194,21 @@ def _run_status(run, run_id, scene):
     run 会话记录
     run_id 会话标识
     scene 场景
-    返回 Status
+    返回 Status; 记录缺字段或驱动读不出来时判为已过期, 不让绘制期抛异常
     """
     # 按影响从大到小逐项比对, 第一个不一致的就是报告给用户的原因
     if _run_partners_changed(run, run_id):
         return Status(OUTDATED, PARTNER_MESSAGE)
-    if run["drivers"] != drivers_signature(scene):
+    try:
+        if run["drivers"] != drivers_signature(scene):
+            return Status(OUTDATED, DRIVERS_MESSAGE)
+        if run["environment"] != environment_signature(scene):
+            return Status(OUTDATED, ENVIRONMENT_MESSAGE)
+        if run["scene"] != scene_signature(scene):
+            return Status(OUTDATED, SCENE_MESSAGE)
+    except (KeyError, drivers.DriverError):
+        # 记录缺字段, 或场景里有变换退化的驱动: 判为已过期, 让用户重新烘焙
         return Status(OUTDATED, DRIVERS_MESSAGE)
-    if run["environment"] != environment_signature(scene):
-        return Status(OUTDATED, ENVIRONMENT_MESSAGE)
-    if run["scene"] != scene_signature(scene):
-        return Status(OUTDATED, SCENE_MESSAGE)
     return Status(CURRENT)
 
 

@@ -14,13 +14,10 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from ....common.blender_context import mesh_edit
-from ....common.geometry import is_not_closed
-from ....common.hollow import RAY_DIRECTIONS, RAY_HITS
+from ....common.geometry import is_not_closed, point_inside, ray_step
 
 # 穿入深度容差 = 两个部件里较小的包围盒对角线乘以该比例; 浅于它的穿入当作接触
 PENETRATION_RATIO = 1.0e-4
-# 射线越过命中点的距离 = 被判断部件的包围盒对角线乘以该比例
-RAY_STEP_RATIO = 1.0e-5
 
 
 @dataclass
@@ -203,19 +200,7 @@ def _inside(tree, point, step):
     step 射线越过命中点的距离
     返回 在里面为真
     """
-    votes = 0
-    for direction in RAY_DIRECTIONS:
-        crossings, last, origin = 0, None, point.copy()
-        for _ in range(RAY_HITS):
-            location, _normal, face, _distance = tree.ray_cast(origin, direction)
-            if location is None:
-                break
-            if face != last:
-                crossings += 1
-            last = face
-            origin = location + direction * step
-        votes += crossings % 2
-    return votes * 2 > len(RAY_DIRECTIONS)
+    return point_inside(tree, point, step)
 
 
 def _enclosed(inner, outer):
@@ -234,7 +219,7 @@ def _enclosed(inner, outer):
     # 不封闭的部件没有明确的内外, 射线奇偶不可信
     if not _is_closed(outer):
         return False
-    step = max(inner.diagonal * RAY_STEP_RATIO, 1.0e-9)
+    step = ray_step(inner.diagonal)
     return _inside(_tree(outer), Vector(inner.points[0]), step)
 
 

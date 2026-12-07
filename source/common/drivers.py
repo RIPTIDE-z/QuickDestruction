@@ -1,7 +1,8 @@
 """驱动契约 - 驱动物体的参数规格与读取; 破坏驱动工具负责编辑, 模拟烘焙经这里读取, 两者互不导入
 
-驱动物体就是普通空物体, 参数挂在 Object.qd_driver 上; 作用范围取自物体本身:
-空物体的显示尺寸乘以物体变换, 视口里看到的球或箭头就是真实范围, 非等比缩放时是椭球
+驱动物体是空物体或曲线物体, 参数挂在 Object.qd_driver 上; 作用范围取自物体本身:
+空物体的显示尺寸乘以物体变换, 视口里看到的球或箭头就是真实范围, 非等比缩放时是椭球;
+曲线物体用第一条样条作路径, 曲线方向与弹道两个角色可以设在曲线上
 本模块顶层不导入 bpy 与 mathutils, 参数规格与快照可以在 Blender 之外做单元测试
 """
 
@@ -10,7 +11,11 @@ import math
 from dataclasses import astuple, dataclass
 from itertools import pairwise
 
+from .errors import DomainError
 from .schema import Schema
+
+# 驱动的变换退化 (某轴缩放为 0, 或显示尺寸为 0) 时的消息: 作用范围无法定义, 不能当成覆盖整个场景
+DEGENERATE_MESSAGE = 'Driver "{name}" has a zero scale or display size; give it a nonzero size'
 
 # 驱动参数的翻译上下文, 与破坏驱动工具 tool_context("drivers") 的结果相同
 # common 不能导入 framework, 所以这里直接写出
@@ -39,6 +44,14 @@ ZONE_EXCLUDE = "EXCLUDE"
 RAY_LENGTH = 100.0
 # 曲线没有倒角, 管半径也没有设置时的作用管半径, 世界单位
 DEFAULT_TUBE_RADIUS = 0.5
+# 作用空间的行列式绝对值低于它视为退化: 某轴缩放为 0 或显示尺寸为 0 时作用范围无法定义
+# Blender 把空物体的显示尺寸下限钳在 1e-4, 乘进矩阵后行列式约 1e-12, 阈值要高于它才能拦住
+DEGENERATE_DETERMINANT = 1.0e-9
+
+
+class DriverError(DomainError):
+    """驱动的变换或参数无法使用 - 消息按驱动上下文翻译"""
+
 
 # 每种角色在界面上显示的字段, 按用途分组, 组与组之间留空; 与角色无关的字段不显示
 # 分组依次是: 时间, 强度与衰减, 方向, 自转与随机; 弹道与区域各有自己的分组
@@ -663,7 +676,7 @@ def snapshot(obj):
     """读取驱动物体当前的世界变换与参数
 
     obj 驱动物体
-    返回 DriverSnapshot
+    返回 DriverSnapshot; 变换退化 (作用空间不可逆) 时抛 DriverError
     """
     # 延迟导入: 模块顶层要能在 Blender 之外导入
     from mathutils import Matrix, Vector
@@ -671,7 +684,12 @@ def snapshot(obj):
     params = getattr(obj, ATTRIBUTE)
     world = obj.matrix_world
     # 作用空间 = 世界变换再乘显示尺寸; 它的逆把世界点换到单位球坐标
-    inverse = (world @ Matrix.Scale(display_size(obj), 4)).inverted_safe()
+    space = world @ Matrix.Scale(display_size(obj), 4)
+    # 退化的作用空间没有逆: inverted_safe 会给出零矩阵, 换算出的归一化距离恒为 0,
+    # 作用范围会变成整个场景, 推力与旋涡的轴也会变成零向量而让方向计算崩溃, 所以直接拒绝
+    if abs(space.to_3x3().determinant()) <= DEGENERATE_DETERMINANT:
+        raise DriverError(DEGENERATE_MESSAGE, name=obj.name)
+    inverse = space.inverted()
     # 物体局部 Z 轴的世界方向, 推力与旋涡以它为轴
     axis = (world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
     return DriverSnapshot(

@@ -33,13 +33,7 @@ def build_rig(context, roots, config):
     返回 [RigResult, ...]
     """
     with busy.holding():
-        steps = build_rig_steps(context, roots, config)
-        # 逐步推进到底, 生成器的返回值在 StopIteration 里
-        while True:
-            try:
-                next(steps)
-            except StopIteration as stop:
-                return stop.value
+        return busy.drain(build_rig_steps(context, roots, config))
 
 
 def check(context, root, config, sample_frames=3):

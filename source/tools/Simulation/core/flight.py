@@ -115,16 +115,25 @@ def write(session, tracker, result):
     return created
 
 
-def stale(created):
-    """已有的飞行动作里这次没有重建的: 子物体已改用新动作, 提交的最后删除它们
+def stale(scene, created):
+    """本场景里已有的飞行动作中这次没有重建的: 子物体已改用新动作, 提交之后删除它们
 
+    只看本场景的弹道驱动: 别的场景里仍在用的飞行动作不能被这次烘焙带走
+    scene 当前场景, 为 None 时不区分场景 (复位在没有任何模拟成果之后调用)
     created 本次新建的动作列表
     返回 过期的动作列表
     """
+    wanted = (
+        None
+        if scene is None
+        else {FLIGHT_PREFIX + obj.name for obj in drivers.driver_objects(scene)}
+    )
     return [
         action
         for action in bpy.data.actions
-        if action.get(asset.STAGE_MARK) == FLIGHT_STAGE and action not in created
+        if action.get(asset.STAGE_MARK) == FLIGHT_STAGE
+        and action not in created
+        and (wanted is None or action.name.split(".")[0] in wanted)
     ]
 
 
@@ -138,6 +147,6 @@ def clear():
                 data.action = None
         obj.location = asset.flight_rest(obj)
         asset.clear_flight_rest(obj)
-    # 没有重建任何动作, 所以全部飞行动作都是过期的
-    for action in stale([]):
+    # 没有任何模拟成果了, 全部飞行动作都是过期的, 不区分场景
+    for action in stale(None, []):
         bpy.data.actions.remove(action)

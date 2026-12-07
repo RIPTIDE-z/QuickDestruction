@@ -45,6 +45,12 @@ UNSAVED_MESSAGE = "Save the blend file first, or use an absolute export director
 SAME_FILE_MESSAGE = "Several assets would write the same file {path}; put {asset} in the file name"
 # 目标文件已存在且不允许覆盖时的错误
 EXISTS_MESSAGE = "File already exists: {path}"
+# 骨架上的破碎动作不见了 (被用户删除) 时的错误
+ACTION_MISSING_MESSAGE = (
+    'Skeleton "{name}" has no destruction action; build the rig again in the Rig panel'
+)
+# 导出目录建不出来 (无权限, 路径上是个文件) 时的错误
+DIRECTORY_MESSAGE = "Cannot create the export directory {path}: {detail}"
 # 选了"从起动帧开始"而绑定里没有起动帧记录 (旧版本构建) 时的错误
 NO_BREAK_MESSAGE = "The rig has no break start frame; build it again in the Rig panel"
 # 自定义动画范围落在模拟范围之外时的错误
@@ -184,7 +190,7 @@ def takes(root, values):
         if idle is None:
             found.append(Take(armature, directory / f"{base}{FBX_EXTENSION}", None, frames, shift))
             continue
-        # 原物体切换: 待机文件用待机动作与它自己的帧范围, 破碎文件用当前动作与模拟范围
+        # 原物体切换: 待机文件用待机动作与它自己的帧范围, 破碎文件用当前动作与按动画范围求出的导出范围
         idle_frames = tuple(round(value) for value in idle.frame_range)
         found.append(
             Take(armature, directory / f"{base}{IDLE_SUFFIX}{FBX_EXTENSION}", idle, idle_frames)
@@ -380,7 +386,13 @@ def export_files(context, root, values, overwrite):
         for path in paths:
             if path.exists():
                 raise ExportError(EXISTS_MESSAGE, path=str(path))
-    paths[0].parent.mkdir(parents=True, exist_ok=True)
+    try:
+        paths[0].parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        # 目录建不出来 (无权限, 路径是文件): 按领域错误报告, 不让原始 OSError 漏出去
+        raise ExportError(
+            DIRECTORY_MESSAGE, path=str(paths[0].parent), detail=str(error)
+        ) from error
     _armatures, meshes = export_objects(root)
     scene, view = context.scene, context.view_layer
     # 记下现场, 结束时还原: 导出需要改选择, 活动物体与当前帧
@@ -409,6 +421,9 @@ def _write_take(context, take, meshes, values):
     """
     armature = take.armature
     members = [obj for obj in meshes if obj.parent == armature]
+    # 骨架上的破碎动作被用户删掉后导出不出动画: 按领域错误报告, 不让 AttributeError 漏出去
+    if armature.animation_data is None or armature.animation_data.action is None:
+        raise ExportError(ACTION_MISSING_MESSAGE, name=armature.name)
     _select(context, [armature, *members], armature)
     log = WriteLog()
     try:

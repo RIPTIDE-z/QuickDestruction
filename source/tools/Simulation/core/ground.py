@@ -22,7 +22,8 @@ NO_SHARDS_MESSAGE = "The selected assets have no shards"
 # 盒子八个顶点的符号 (每个分量取 -1 或 1), 与下面六个面的顶点序号配套
 CORNERS = tuple((x, y, z) for z in (-1, 1) for y in (-1, 1) for x in (-1, 1))
 # 盒子六个面的顶点序号, 绕序保证法线朝外
-FACES = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 2, 6, 4), (1, 5, 7, 3), (0, 4, 5, 1), (2, 3, 7, 6))
+# 起动受阻判定按墙面的外法线决定滑动方向 (blocking._contact), 朝内会让朝下的起动被误判为没有顶着墙
+FACES = ((0, 2, 3, 1), (4, 5, 7, 6), (0, 4, 6, 2), (1, 3, 7, 5), (0, 1, 5, 4), (2, 6, 7, 3))
 
 
 @dataclass(frozen=True)

@@ -7,24 +7,12 @@ Exact 布尔按绕数判断内外, 两层都朝外时内腔的绕数为 2, 会�
 切割与绑定构建都需要它, 所以放在 common
 """
 
-from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-# 判断点在不在网格里时的三条射线方向: 都不与坐标轴对齐, 彼此也不平行; 按多数票决定, 一条射线恰好擦过棱时不会判错
-RAY_DIRECTIONS = tuple(
-    Vector(direction).normalized()
-    for direction in (
-        (0.5773, 0.5774, 0.5776),
-        (-0.6113, 0.4987, 0.6143),
-        (0.4027, -0.7109, 0.5767),
-    )
-)
-# 一条射线最多数的交点个数, 防止退化几何让射线反复命中同一处
-RAY_HITS = 256
+from .geometry import point_inside, ray_step
+
 # 体积绝对值相对包围盒立方低于它的曲面视为退化, 朝向不可信, 不翻转
 DEGENERATE_VOLUME_RATIO = 1.0e-12
-# 射线越过命中点的距离 = 网格包围盒对角线乘以该比例, 防止浮点误差让射线反复命中同一个面
-RAY_STEP_RATIO = 1.0e-5
 
 
 def _face_groups(bm):
@@ -73,30 +61,21 @@ def _signed_volumes(bm, owner, count):
     return volumes
 
 
-def _enclosed(tree, owner, index, point, step):
-    """一个块是不是被奇数个别的块包住: 从块表面上一点出发, 数穿过别的块的次数的奇偶, 三条射线按多数票决定
+def _enclosed(tree, owner, closed, index, point, step):
+    """一个块是不是被奇数个别的封闭块包住: 从块表面上一点出发, 数穿过别的封闭块的次数的奇偶, 三条射线按多数票决定
 
+    只有封闭曲面才有明确的内外; 开放面片不参与计数, 否则模型里混进一张面片就会改变嵌套深度的奇偶
     tree 全部面的求交树
     owner 面索引到块序号的列表
+    closed 每个块是不是封闭曲面
     index 要判断的块序号, 它自己的面不计入穿越
     point 块表面上的一点
     step 射线越过命中点的距离
-    返回 被奇数个别的块包住为真
+    返回 被奇数个别的封闭块包住为真
     """
-    votes = 0
-    for direction in RAY_DIRECTIONS:
-        crossings, last, origin = 0, None, point.copy()
-        for _ in range(RAY_HITS):
-            location, _normal, face, _distance = tree.ray_cast(origin, direction)
-            if location is None:
-                break
-            # 自己的面不计; 挪过交点后浮点误差仍可能再次命中同一个面, 这样的命中也不计
-            if face != last and owner[face] != index:
-                crossings += 1
-            last = face
-            origin = location + direction * step
-        votes += crossings % 2
-    return votes * 2 > len(RAY_DIRECTIONS)
+    return point_inside(
+        tree, point, step, lambda face: owner[face] != index and closed[owner[face]]
+    )
 
 
 def reversed_faces(bm):
@@ -120,13 +99,13 @@ def reversed_faces(bm):
     coords = [vert.co for vert in bm.verts]
     sizes = [max(co[axis] for co in coords) - min(co[axis] for co in coords) for axis in range(3)]
     extent = max(sizes)
-    step = max(sum(size * size for size in sizes) ** 0.5 * RAY_STEP_RATIO, 1.0e-9)
+    step = ray_step(sum(size * size for size in sizes) ** 0.5)
     tree = BVHTree.FromBMesh(bm)
     flipped = []
     for index, members in enumerate(groups):
         if not closed[index] or abs(volumes[index]) <= DEGENERATE_VOLUME_RATIO * extent**3:
             continue
-        hollow = _enclosed(tree, owner, index, members[0].calc_center_median(), step)
+        hollow = _enclosed(tree, owner, closed, index, members[0].calc_center_median(), step)
         # 朝外时体积为正: 深度为奇数应当朝内 (体积为负), 偶数应当朝外 (体积为正)
         if (volumes[index] > 0) == hollow:
             flipped.extend(members)

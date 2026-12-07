@@ -233,10 +233,12 @@ def _draw_summary(layout, root):
     record = asset.physics_record(root)
     if record is None:
         return
+    # 旧格式的记录可能没有 material 字段: 面板绘制期不能抛 KeyError, 缺字段时只显示质量
+    material = record.get("material")
     text = tr(
         CONTEXT,
         "{material}, {mass}",
-        material=tr(CONTEXT, _material_name(record["material"])),
+        material=tr(CONTEXT, _material_name(material)) if material else tr(CONTEXT, "Custom"),
         mass=_mass_text(record.get("mass", 0.0)),
     )
     layout.label(text=text, translate=False, icon="PHYSICS")

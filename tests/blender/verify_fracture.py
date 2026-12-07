@@ -65,7 +65,7 @@ from source.common import shards as shard_contract
 from source.common.blender_context import mesh_edit
 from source.common.errors import InvalidParameterError
 from source.tools.MeshFracture.api import generate_fragments, make_asset_unique
-from source.tools.MeshFracture.core import boolean, cleanup, interior, intersect, pipeline
+from source.tools.MeshFracture.core import boolean, cleanup, interior, intersect, output, pipeline
 from source.tools.MeshFracture.core import cells as cell_builder
 from source.tools.MeshFracture.core.naming import SOURCE_NAME_BYTES
 from source.tools.MeshFracture.errors import IntersectionBoundsError, MeshFractureError
@@ -956,8 +956,8 @@ def case_limits():
     source = cube("Src")
     seeds(source, 12, 0.9, 7)
     # 上限只由流程编排层负责, 临时调小这一处即可
-    original = pipeline.SHARD_LIMIT
-    pipeline.SHARD_LIMIT = 20
+    original = output.SHARD_LIMIT
+    output.SHARD_LIMIT = 20
     try:
         config = {**BASE, "recursion": 3, "recursion_clamp": 0}
         expect_error(
@@ -967,7 +967,7 @@ def case_limits():
         )
         check("超限后没有遗留碎块", not [obj for obj in bpy.data.objects if obj.get("_qd_source")])
     finally:
-        pipeline.SHARD_LIMIT = original
+        output.SHARD_LIMIT = original
     expect_error(
         "未知参数被拒绝",
         InvalidParameterError,
@@ -1139,7 +1139,7 @@ def case_early_limit():
     reset()
     source = cube("Src")
     seeds(source, 8, 0.9, 3)
-    original_limit, original_cut = pipeline.SHARD_LIMIT, intersect.collect
+    original_limit, original_cut = output.SHARD_LIMIT, intersect.collect
     calls = []
 
     def counted(*args):
@@ -1147,13 +1147,13 @@ def case_early_limit():
         calls.append(1)
         return original_cut(*args)
 
-    pipeline.SHARD_LIMIT = 60
+    output.SHARD_LIMIT = 60
     intersect.collect = counted
     try:
         config = {**BASE, "recursion": 3, "sub_cut_pieces": 6, "recursion_clamp": 0}
         expect_error("预估超过硬上限时报错", MeshFractureError, lambda: cut([source], config))
     finally:
-        pipeline.SHARD_LIMIT, intersect.collect = original_limit, original_cut
+        output.SHARD_LIMIT, intersect.collect = original_limit, original_cut
     # 首次切割一次, 第一轮最多 8 个父块各一次; 第二轮预估会超限, 一次都不该切
     check("超限的那一轮没有动手", len(calls) <= 9, f"{len(calls)} 次求交")
     check("超限后没有遗留碎块", not [obj for obj in bpy.data.objects if obj.get("_qd_source")])
@@ -1264,6 +1264,10 @@ def duplicate_asset(root):
     return copy, copies
 
 
+# 默认配置下立方体 8 种子切出的断面面数, 四种开关组合都应得到同一个数
+EXPECTED_INTERIOR = 47
+
+
 def case_interior_attribute():
     """断面面属性 qd_interior: 恰好覆盖切割新生成的断面, 外表面 (落在源立方体六个面上的面) 都不带"""
     reset()
@@ -1300,6 +1304,40 @@ def case_interior_attribute():
     check("断面标记与几何判定一致", wrong == 0, f"{wrong} 个面不一致")
     check("断面与外表面都存在", interior > 0 and exterior > 0, f"{interior} {exterior}")
     check("属性是布尔型的面属性", shards[0].data.attributes["qd_interior"].domain == "FACE")
+
+
+def case_interior_attribute_always_written():
+    """断面面属性 qd_interior 是资产契约: 锐边与断面顶点组的开关不影响它是否写入
+
+    修复前这两项都关掉时不做断面收尾, 碎块网格上没有该属性, 绑定构建的断面 UV 静默失效
+    """
+    for sharp in (True, False):
+        for vgroup in (True, False):
+            reset()
+            source = cube("Src", half=1.0, location=(0.0, 0.0, 1.0))
+            seeds(source, 8, 0.9, 7)
+            config = {
+                "source": {"VERT_CHILD"},
+                "first_cut_seeds": 0,
+                "source_noise": 0.0,
+                "recursion": 0,
+                "use_sharp_edges": sharp,
+                "use_interior_vgroup": vgroup,
+            }
+            shards = cut([source], config).shards
+            label = f"锐边 {sharp} 顶点组 {vgroup}"
+            missing = [s for s in shards if s.data.attributes.get("qd_interior") is None]
+            check(f"{label}: 每块碎块都有 qd_interior 属性", not missing, f"缺 {len(missing)} 块")
+            if missing:
+                continue
+            # 同一几何同一组种子, 四种配置下断面面数必须相同: 属性值正确而不只是占位
+            total = sum(
+                item.value for shard in shards for item in shard.data.attributes["qd_interior"].data
+            )
+            check(f"{label}: 断面面数与默认配置一致", total == EXPECTED_INTERIOR, str(total))
+            # 断面顶点组只在开启时建立
+            has_group = [s.vertex_groups.get("Interior") is not None for s in shards]
+            check(f"{label}: 断面顶点组按开关建立", all(has_group) == vgroup, str(set(has_group)))
 
 
 def case_small_sources():
@@ -1435,6 +1473,7 @@ CASES = (
     case_weight_pruning,
     case_small_sources,
     case_interior_attribute,
+    case_interior_attribute_always_written,
     case_asset_identity,
     # 会重新打开文件, 放在最后
     case_asset_persistence,

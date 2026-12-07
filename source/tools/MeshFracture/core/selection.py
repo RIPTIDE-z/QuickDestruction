@@ -7,10 +7,7 @@
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from ....common.hollow import RAY_DIRECTIONS, RAY_HITS
-
-# 射线越过命中点的距离 = 网格包围盒对角线乘以该比例, 防止浮点误差让射线反复命中同一个面
-RAY_STEP_RATIO = 1.0e-5
+from ....common.geometry import point_inside, ray_step
 
 
 def selected_components(mesh, labels):
@@ -74,7 +71,7 @@ class _Components:
             max(co[axis] for co in self.coords) - min(co[axis] for co in self.coords)
             for axis in range(3)
         ]
-        self.step = max(Vector(sizes).length * RAY_STEP_RATIO, 1.0e-9)
+        self.step = ray_step(Vector(sizes).length)
         # 已建的求交树: 连通块序号 -> 树
         self.trees = {}
 
@@ -111,20 +108,7 @@ class _Components:
             return False
         tree = self._tree(outer)
         point = self.coords[self.polygons[inner][0][0]]
-        votes = 0
-        for direction in RAY_DIRECTIONS:
-            crossings, last, origin = 0, None, point.copy()
-            for _ in range(RAY_HITS):
-                location, _normal, face, _distance = tree.ray_cast(origin, direction)
-                if location is None:
-                    break
-                # 挪过交点后浮点误差仍可能再次命中同一个面, 这样的命中不计
-                if face != last:
-                    crossings += 1
-                last = face
-                origin = location + direction * self.step
-            votes += crossings % 2
-        return votes * 2 > len(RAY_DIRECTIONS)
+        return point_inside(tree, point, self.step)
 
 
 def with_nested(mesh, labels, count, selected):

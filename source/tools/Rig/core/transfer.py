@@ -12,11 +12,16 @@ import bpy
 from mathutils import Matrix
 
 from ..constants import ACTION_PREFIX
+from ..errors import RigError
 
 # 常量插值在关键帧枚举里的值: 保持到下一个关键帧再跳变
 CONSTANT = 0
 # 线性插值在关键帧枚举里的值
 LINEAR = 1
+# 静止矩阵的行列式绝对值低于它视为不可逆: 碎块缩放为 0 时姿态换算没有意义
+SINGULAR_DETERMINANT = 1.0e-12
+# 静止矩阵不可逆时的消息
+SINGULAR_REST_MESSAGE = "A shard has a zero scale; fix its rest pose before building the rig"
 
 
 def _pose_path(bone_name, channel):
@@ -34,11 +39,14 @@ def basis_samples(track, rest):
 
     track 碎块的轨迹
     rest 碎块的静止世界矩阵
-    返回 ([位置], [四元数]), 与轨迹的帧一一对应, 四元数相邻帧保持同一符号
+    返回 ([位置], [四元数]), 与轨迹的帧一一对应, 四元数相邻帧保持同一符号; 静止矩阵不可逆时抛 RigError
     """
     # B 是骨骼的 matrix_local: 头部在静止质心的纯平移
     head = Matrix.Translation(rest.translation)
     inverse_head = head.inverted()
+    # 碎块缩放为 0 时静止矩阵不可逆, 换算没有意义: 按领域错误报告而不是让 ValueError 漏出去
+    if abs(rest.to_3x3().determinant()) <= SINGULAR_DETERMINANT:
+        raise RigError(SINGULAR_REST_MESSAGE)
     inverse_rest = rest.inverted()
     scale = rest.to_scale()
     locations, rotations = [], []

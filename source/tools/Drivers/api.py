@@ -12,7 +12,6 @@ from .constants import (
     DISPLAY_TYPES,
     DRIVER_COLLECTION,
     OBJECT_NAMES,
-    SIMULATION_ID,
 )
 from .errors import DriverError
 
@@ -147,15 +146,13 @@ def remove_driver(obj):
 
 
 def plan_timing(context):
-    """预览用的时间换算: 帧范围与时间缩放取模拟烘焙的设置, 与烘焙一致; 模拟设置不存在时取场景值
+    """预览用的时间换算: 起始帧与时间缩放取模拟烘焙的设置, 与烘焙一致
 
     context Blender 上下文
     返回 impulse.Timing
     """
     scene = context.scene
-    sim = getattr(scene.qd_settings, SIMULATION_ID, None)
-    start = scene.frame_start if sim is None or sim.use_scene_range else sim.frame_start
-    scale = 1.0 if sim is None else sim.time_scale
+    start, scale = rigidbody.bake_timing(scene)
     return impulse.Timing(frame_start=start, dt=rigidbody.frame_seconds(scene, scale))
 
 

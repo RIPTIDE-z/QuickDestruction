@@ -51,7 +51,7 @@ def _dominant_axis(normal):
 def box_project(mesh, scale):
     """给断面做盒投影
 
-    没有 UV 层时先建一个, 外表面取 Blender 新建 UV 层时的默认展开; 已有 UV 层时只改断面的面角
+    没有 UV 层时新建一个空层 (UV 全为 0), 外表面不另做展开; 已有 UV 层时只改断面的面角
     已经展开过的断面 (带 INTERIOR_UV_ATTRIBUTE 标记) 保留原来的 UV, 不被盒投影覆盖
     mesh 网格数据, 顶点已在世界坐标
     scale 每单位距离对应的 UV 长度

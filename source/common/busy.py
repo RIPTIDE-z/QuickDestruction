@@ -5,6 +5,7 @@
 锁放在 common 里, 物理设置与模拟烘焙两个工具共用, 工具之间不必互相导入
 """
 
+import traceback
 from contextlib import contextmanager
 
 from .errors import DomainError
@@ -59,10 +60,30 @@ def release(abort):
 
 def abort_all():
     """取消全部正在运行的任务, 用于载入文件与停用插件"""
-    # 遍历副本: 取消函数内部会调用 release 修改 RUNNING
-    for abort in list(RUNNING):
-        abort()
+    # 先取出全部再清空: 取消函数内部会调用 release, 逐个捕获异常保证一个失败不影响其余
+    # 不清空会让锁一直非空, 之后所有烘焙与物理入口都被拒绝
+    running = list(RUNNING)
     RUNNING.clear()
+    for abort in running:
+        try:
+            abort()
+        except Exception:
+            # 取消失败只打印堆栈: 锁必须释放, 否则插件从此无法使用
+            traceback.print_exc()
+
+
+def drain(steps):
+    """把生成器逐步推进到底, 取出它的返回值
+
+    生成器的返回值在 StopIteration 里, 不能用 for 循环拿到
+    steps 任务的生成器, 每次产出一次进度
+    返回 生成器的返回值
+    """
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
 
 
 @contextmanager

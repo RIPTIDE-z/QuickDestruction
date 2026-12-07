@@ -1,4 +1,4 @@
-"""按 UV 岛拆分 - 美术已经按裂纹切好 UV 时, 每个 UV 岛就是一块碎片, 不切割, 输出与切割一致的资产
+"""按 UV 岛拆分 - 美术已经按裂纹切好 UV 时, 按 UV 岛拆成碎块, 不切割, 输出与切割一致的资产
 
 薄壳模型常由外层与内层两张曲面组成, 两层的 UV 岛一一对应; 这里把相互对应的岛配成一对,
 合进同一块碎块, 再沿裂缝把这一对岛的边界环桥接成侧壁, 碎块封闭
@@ -23,7 +23,7 @@ from ....common.created_data import CreatedData, run_all
 from ..errors import MeshFractureError
 from . import cleanup, interior, materials, shard_objects
 from .naming import NamingPlan
-from .pipeline import check_limit, output_collection
+from .output import check_limit, output_collection
 
 # 两个角上的 UV 坐标差小于该值时视为同一个 UV 点
 UV_TOLERANCE = 1.0e-5
@@ -34,19 +34,20 @@ PAIR_GAP_RATIO = 0.05
 PAIR_COINCIDENT_RATIO = 1.0e-3
 # 配对时岛的面积里至少要有该比例落在对方岛的间距范围内
 PAIR_COVERAGE = 0.9
-# 配对时两个岛的面积之比 (小比大) 的下限, 排除贴在大岛上的小装饰面
+# 配对时两个岛的面积之比 (小比大) 的下限, 排除贴在大岛上的小装饰面; 也用来预筛整个连通块的面积够不够一个岛
 PAIR_AREA_RATIO = 0.5
 # 两层必须背对背: 从对面最近点指向本面的方向与本面法线的夹角余弦下限, 与对面法线的夹角余弦上限的相反数
 # 外层法线朝外, 内层法线朝内腔, 两层的面各自背向对方; 同向叠放的衬里与法线翻错的内层不会被配对
 PAIR_FACING = 0.5
 # 两条边界环的平均距离按这一比例放宽后仍是同一对岛里最小的, 才认为它们对应
+# TODO 这个判据还没有实现: _bridge 目前把所有环对按距离排序后贪心配对, 距离多远都会桥接
 LOOP_MATCH_SLACK = 1.0
 
 # 没有 UV 的网格
 NO_UV_MESSAGE = 'Mesh "{name}" has no UV map'
 # 指定的 UV 不存在
 MISSING_UV_MESSAGE = 'Mesh "{name}" has no UV map named "{uv}"'
-# 只有一个 UV 岛
+# 最后只分出一组 (只有一个 UV 岛, 或其余部件全部并入)
 SINGLE_ISLAND_MESSAGE = 'Mesh "{name}" has only one UV island; mark the cracks as UV seams first'
 # 只拆选中部件时没有选中的面
 NO_SELECTION_MESSAGE = (
@@ -98,7 +99,11 @@ class Surface:
 
 
 def _bounds(coords):
-    """一组坐标的包围盒 (最小角, 最大角)"""
+    """一组坐标的包围盒 (最小角, 最大角)
+
+    coords 坐标序列, 每个元素能按轴下标取值
+    返回 (最小角, 最大角) 两个 Vector
+    """
     return (
         Vector(tuple(min(co[axis] for co in coords) for axis in range(3))),
         Vector(tuple(max(co[axis] for co in coords) for axis in range(3))),
@@ -161,7 +166,14 @@ def _islands(bm, layer, surface):
 
 
 def _overlaps(island, low, high, margin):
-    """岛的包围盒扩大 margin 后是否与另一个包围盒相交"""
+    """岛的包围盒扩大 margin 后是否与另一个包围盒相交
+
+    island 岛, 取它的 low 与 high 两个角
+    low 另一个包围盒的最小角
+    high 另一个包围盒的最大角
+    margin 岛向外扩出的距离
+    返回 相交为真
+    """
     return all(
         island.low[axis] - margin <= high[axis] and island.high[axis] + margin >= low[axis]
         for axis in range(3)
@@ -380,7 +392,12 @@ def _loop_distance(loop, other):
     second = list({vert for edge in other for vert in edge.verts})
 
     def mean(points, targets):
-        """points 到 targets 最近点的平均距离"""
+        """points 到 targets 最近点的平均距离
+
+        points 要查询的点序列
+        targets 被查询的点序列, 用来建 KDTree
+        返回 平均距离
+        """
         tree = KDTree(len(targets))
         for index, vert in enumerate(targets):
             tree.insert(vert.co, index)

@@ -2,10 +2,8 @@
 
 from time import perf_counter
 
-import bpy
-
 from ....common.created_data import CreatedData, run_all
-from ..constants import BATCH_PARENTS, SHARD_LIMIT
+from ..constants import BATCH_PARENTS
 from ..errors import MeshFractureError
 from ..settings import (
     bakes_booleans,
@@ -30,11 +28,7 @@ from . import (
 )
 from .isolation import Isolation
 from .naming import NamingPlan
-
-# 超出碎块硬上限时的消息
-LIMIT_MESSAGE = (
-    "More than {limit} shards would be generated; lower First Cut Seeds, Sub-Cut Pieces or Rounds"
-)
+from .output import check_limit, output_collection
 
 
 def _check_sources(context, sources, settings):
@@ -54,57 +48,6 @@ def _check_sources(context, sources, settings):
             raise MeshFractureError('Mesh "{name}" has no faces', name=obj.name)
         # 材质槽编号 0 总是合法, 其余要么是已有的槽, 要么是最后一个槽之后那个自动新建的断面材质槽
         materials.check_slot(obj, index)
-
-
-def _visible_collection(context, collection):
-    """集合在当前视图层里是否可见; 视图层的集合树与 bpy.data 是两套结构, 必须按层节点判断
-
-    context Blender 上下文
-    collection 要判断的集合
-    返回 可见为真
-    """
-
-    def visit(layer):
-        """递归查找目标集合对应的层节点, 命中即可短路
-
-        layer 视图层集合节点
-        返回 找到可见的节点为真
-        """
-        return (layer.collection == collection and layer.is_visible) or any(
-            visit(child) for child in layer.children
-        )
-
-    return visit(context.view_layer.layer_collection)
-
-
-def output_collection(context, name, tracker):
-    """解析输出集合: 空名用当前集合, 否则按名查找, 找不到时在当前集合下新建
-
-    context Blender 上下文
-    name 集合名, 空串表示当前集合
-    tracker 回收账本, 新建的集合登记在里面
-    返回 集合; 不可编辑或不可见时抛 MeshFractureError
-    """
-    collection = bpy.data.collections.get(name) if name else context.collection
-    if collection is None:
-        collection = tracker.track("collections", bpy.data.collections.new(name))
-        context.collection.children.link(collection)
-        context.view_layer.update()
-    # 链接库里的集合不可写; 不可见的集合里新建的物体无法选中与求值
-    if collection.library or not _visible_collection(context, collection):
-        raise MeshFractureError(
-            "Output collection must be editable and visible in the current view layer"
-        )
-    return collection
-
-
-def check_limit(count):
-    """碎块数超过硬上限时报错, 由 run 回收已经生成的数据
-
-    count 碎块数或它的上界
-    """
-    if count > SHARD_LIMIT:
-        raise MeshFractureError(LIMIT_MESSAGE, limit=SHARD_LIMIT)
 
 
 def _prepare(context, job, settings, rng, depsgraph):

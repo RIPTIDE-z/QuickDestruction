@@ -7,16 +7,17 @@ import math
 from dataclasses import dataclass
 
 from mathutils import Vector
-from mathutils.bvhtree import BVHTree
 
-from . import asset, ballistics, drivers, impulse, shards
-from .blender_context import vertex_coordinates
+from . import asset, ballistics, drivers, geometry, impulse, shards
+from .blender_context import evaluated_mesh, vertex_coordinates
 from .errors import DomainError
 
 # 弹道需要源物体求交, 而源物体已被删除时的消息
 SOURCE_MISSING_MESSAGE = (
     'The source object of "{name}" is gone; a projectile needs it to find where it hits'
 )
+# 资产的物理或模拟记录缺字段, 无法读出规则时的消息
+RECORD_BROKEN_MESSAGE = 'The records of "{name}" are incomplete; apply physics and bake again'
 # 沿一段路径最多求交的次数, 防止网格异常时死循环
 MAX_CROSSINGS = 64
 # 求交后沿路径前进的距离占该段路径长度的比例, 越过刚命中的表面再继续
@@ -49,16 +50,20 @@ def rules_of(root):
     """读出资产物理生效记录里的激活规则与穿透阻力
 
     root 资产根集合, 物理必须已经应用
-    返回 impulse.Rules
+    返回 impulse.Rules; 记录缺字段时抛 PlanError 而不是 KeyError
     """
     record = asset.physics_record(root)
-    # 旧记录没有 resistance 字段时按 1 处理, 即与混凝土相同
-    return impulse.Rules(
-        activation=record["activation"],
-        anchor_bottom=bool(record["use_anchor_bottom"]),
-        anchor_height=float(record["anchor_height"]),
-        resistance=float(record.get("resistance", 1.0)),
-    )
+    try:
+        # 旧记录没有 resistance 字段时按 1 处理, 即与混凝土相同
+        return impulse.Rules(
+            activation=record["activation"],
+            anchor_bottom=bool(record["use_anchor_bottom"]),
+            anchor_height=float(record["anchor_height"]),
+            resistance=float(record.get("resistance", 1.0)),
+        )
+    except (KeyError, TypeError) as error:
+        # 记录损坏或来自未知版本: 按领域错误报告, 不让 KeyError 漏到界面上
+        raise PlanError(RECORD_BROKEN_MESSAGE, name=root.name, detail=str(error)) from error
 
 
 def shard_info(shard, rest, asset_id):
@@ -97,6 +102,8 @@ def shard_info(shard, rest, asset_id):
 def _source_tree(root, depsgraph):
     """源物体世界网格的求交树
 
+    两个分支都建世界坐标的树: 弹道路径是世界坐标, 求交树的顶点也必须是世界坐标
+    BVHTree.FromObject 返回的是源物体的局部坐标, 源物体有位移旋转缩放时命中位置会整体错位, 所以不用它
     root 资产根集合
     depsgraph 求值用的依赖图
     返回 BVHTree; 源物体已被删除时抛 PlanError
@@ -105,13 +112,16 @@ def _source_tree(root, depsgraph):
     # 源物体被删除后弹道无从求交
     if source is None:
         raise PlanError(SOURCE_MISSING_MESSAGE, name=root.name)
+    world = source.matrix_world
     try:
-        return BVHTree.FromObject(source, depsgraph)
+        # 求值后的网格带着修改器栈的结果, 与视口里看到的源物体一致
+        with evaluated_mesh(source, depsgraph) as (_evaluated, mesh):
+            if mesh is None:
+                raise ValueError("no evaluated mesh")
+            return geometry.world_tree(mesh, world)
     except (RuntimeError, ReferenceError, ValueError):
         # 源物体不在依赖图里 (例如整体停用了视口显示): 退回原始网格
-        world = source.matrix_world
-        points = [world @ vertex.co for vertex in source.data.vertices]
-        return BVHTree.FromPolygons(points, [tuple(face.vertices) for face in source.data.polygons])
+        return geometry.world_tree(source.data, world)
 
 
 def _merge(crossings):

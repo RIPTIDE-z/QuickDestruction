@@ -45,7 +45,7 @@ def read_catalog(path):
 
 
 def usable(source, translated):
-    """判断一个条目能否使用: 原文与译文都是非空字符串且占位符一致
+    """判断一个条目能否使用: 两者都是字符串, 译文非空, 且占位符一致
 
     source 英文原文
     translated 译文

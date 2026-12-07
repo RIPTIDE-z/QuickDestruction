@@ -25,7 +25,7 @@ from . import interior
 from .partition import BONE_NAME_BYTES
 from .swap import is_intact
 
-# 问题级别: 错误会让导出停止
+# 问题级别: 错误会让构建失败而不提交
 ERROR = "ERROR"
 # 问题级别: 警告只提示
 WARNING = "WARNING"
@@ -40,6 +40,10 @@ BONE_PALETTE_MESSAGE = 'Mesh "{name}" uses {count} bones, above the limit of {li
 BONE_TOTAL_MESSAGE = 'Skeleton "{name}" has {count} bones, above the limit of {limit}'
 # 绑定已过期
 STALE_MESSAGE = "The rig is outdated; build it again"
+# 碎块出现帧晚于模拟结束帧, 逐帧核对没有可核对的帧
+NO_VISIBLE_FRAME_MESSAGE = (
+    "The shards show up after the last simulated frame; lower the show frame and build again"
+)
 # 导出集合里的物体不是单位变换
 SCALE_MESSAGE = 'Object "{name}" has a transform that is not the identity'
 # 断面没有 UV 层
@@ -356,6 +360,9 @@ def verify_skin(context, root, frames):
     items = asset.shards_of(root)
     _armatures, meshes = export_objects(root)
     frames = _visible_frames(asset.rig_record(root), frames)
+    # 出现帧晚于模拟结束帧时一帧都不剩: 不能静默通过, 否则等于没有核对
+    if not frames:
+        raise RigError(NO_VISIBLE_FRAME_MESSAGE)
     # 每个网格的顶点到 (碎块序号, 碎块内原顶点序号) 的对应
     mapping = []
     for obj in meshes:

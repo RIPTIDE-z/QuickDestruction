@@ -125,7 +125,11 @@ def _split(whole, chosen, labels, count, settings, batch):
     meshes = [None] * groups
 
     def emit(index, bm):
-        """把一组的 BMesh 写成网格, 材质列表与求值副本一致; 0 组是操作数"""
+        """把一组的 BMesh 写成网格, 材质列表与求值副本一致; 0 组是操作数
+
+        index 组序号, 0 是操作数, 其余是不切部件的网格
+        bm 这一组的 BMesh, 写出后不再使用
+        """
         if index == 0:
             _prepare_faces(bm, settings)
         else:

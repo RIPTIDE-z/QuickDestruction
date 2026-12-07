@@ -64,7 +64,7 @@ _param_active = active_rule(ACTIVE_WHEN)
 
 
 def _draw_settings(layout, owner):
-    """绑定设置: 绑定方式与原物体切换的四项在上, 其余收进默认收起的详细设置
+    """绑定设置: 绑定方式, 绑定静止碎块, 合并锚定碎块与原物体切换的四项在上, 判定阈值, 上限, UV 与名字限制收进默认收起的详细设置
 
     layout 子面板的布局
     owner 参数组

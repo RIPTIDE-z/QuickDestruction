@@ -1367,6 +1367,164 @@ def case_blast_with_spin():
     )
 
 
+def case_projectile_off_origin():
+    """弹道: 源物体不在原点或有旋转缩放时, 入口与出口的世界坐标仍然正确
+
+    修复前求交树用源物体的局部坐标而路径点是世界坐标, 源物体一离开原点命中位置就整体错位;
+    现有弹道用例的源物体在原点, 掩盖了这个问题
+    """
+    for label, location, rotation, scale in (
+        ("平移到 x=5", (5.0, 0.0, 1.0), (0.0, 0.0, 0.0), 1.0),
+        ("平移加绕 Z 转 45 度", (5.0, 0.0, 1.0), (0.0, 0.0, 0.7853981633974483), 1.0),
+        ("平移加缩放 2 倍", (5.0, 0.0, 1.0), (0.0, 0.0, 0.0), 2.0),
+    ):
+        sim_scene(gravity=False, end=20)
+        source = cube("Wall", half=scale, location=location)
+        source.rotation_euler = rotation
+        seeds(source, 20, 0.9 * scale, 7)
+        bpy.context.view_layer.update()
+        result = generate_fragments(bpy.context, [source], {**FRACTURE, "collection_name": "Out"})
+        root = result.source_to_asset[source]
+        apply_physics(bpy.context, [root], {"material": "CONCRETE", "activation": "SLEEPING"})
+
+        bullet = add_driver(
+            bpy.context,
+            drivers.PROJECTILE,
+            location=(location[0] - 6.0, 0.0, location[2]),
+            penetration=10.0,
+            frame=3,
+            bullet_speed=24.0,
+            falloff="CONSTANT",
+            spread=0.0,
+            max_spin=0.0,
+        )
+        bullet.rotation_euler = (0.0, 1.5707963267948966, 0.0)
+        bpy.context.view_layer.update()
+
+        session = sim_session.build(bpy.context, [root], SIM_SCHEMA.resolve({}))
+        flight = session.flights[bullet.name][0]
+        entry = next(s for s in flight.strikes if s.kind == "ENTRY")
+        leaving = next((s for s in flight.strikes if s.kind == "EXIT"), None)
+        # 源物体朝 X 方向的半宽: 未旋转时是 scale, 绕 Z 转 45 度时是 scale 乘根号 2
+        half = scale * (1.4142135623730951 if rotation[2] else 1.0)
+        check(
+            f"{label}: 入口点在源物体朝 -X 的表面上",
+            abs(entry.start[0] - (location[0] - half)) < 1e-3,
+            f"入口 {entry.start}, 期望 x={location[0] - half:.3f}",
+        )
+        check(
+            f"{label}: 出口点在源物体朝 +X 的表面上",
+            leaving is not None and abs(leaving.start[0] - (location[0] + half)) < 1e-3,
+            f"出口 {leaving.start if leaving else None}, 期望 x={location[0] + half:.3f}",
+        )
+
+
+def case_zero_scale_driver():
+    """零缩放或零显示尺寸的驱动被拒绝, 而不是把作用范围变成整个场景或让方向计算崩溃"""
+    sim_scene(gravity=False, end=10)
+    root, _shards = physical("Wall", count=8, activation="FROZEN")
+    normal = explosion((0.0, 0.0, 1.0), 2.0)
+    check("正常缩放的驱动快照成功", drivers.snapshot(normal) is not None)
+
+    for label, apply in (
+        ("某轴缩放为 0", lambda obj: setattr(obj, "scale", (0.0, 1.0, 1.0))),
+        ("全部缩放为 0", lambda obj: setattr(obj, "scale", (0.0, 0.0, 0.0))),
+        ("显示尺寸为 0", lambda obj: setattr(obj, "empty_display_size", 0.0)),
+    ):
+        obj = explosion((0.0, 0.0, 1.0), 2.0)
+        apply(obj)
+        bpy.context.view_layer.update()
+        expect_error(f"{label} 的驱动被拒绝", lambda o=obj: drivers.snapshot(o), "zero scale")
+
+    # 负缩放是合法的: 范围取绝对值, 轴向跟着翻转
+    negative = explosion((0.0, 0.0, 1.0), 2.0)
+    negative.scale = (-2.0, -2.0, -2.0)
+    bpy.context.view_layer.update()
+    snapshot = drivers.snapshot(negative)
+    check("负缩放的驱动仍然可用", snapshot.axis[2] < -0.99, str(snapshot.axis))
+
+    # 烘焙时遇到退化的驱动按领域错误报告, 不崩溃
+    broken = explosion((0.0, 0.0, 1.0), 2.0)
+    broken.scale = (0.0, 1.0, 1.0)
+    bpy.context.view_layer.update()
+    expect_error("烘焙拒绝退化的驱动", lambda: bake(bpy.context, [root], {}), "zero scale")
+
+
+def case_physics_rev_survives_removal():
+    """移除物理后重新应用, 修订号不回退, 模拟状态判为已过期而不是输入未变"""
+    sim_scene(gravity=False, end=10)
+    root, _shards = physical("Wall", count=8, activation="FROZEN")
+    explosion((0.0, 0.0, 1.0), 2.0)
+    first = asset.physics_record(root)["rev"]
+    bake(bpy.context, [root], {})
+    check("烘焙后状态为输入未变", simulation_status(root, bpy.context.scene).state == CURRENT)
+
+    remove_physics(bpy.context, [root])
+    check("移除物理后没有生效记录", asset.physics_record(root) is None)
+
+    # 换一个材料重新应用: 质量与摩擦都变了, 修订号必须比上一次大
+    apply_physics(bpy.context, [root], {"material": "METAL"})
+    second = asset.physics_record(root)["rev"]
+    check("重新应用后修订号递增", second > first, f"{first} -> {second}")
+
+    status = simulation_status(root, bpy.context.scene)
+    check(
+        "改材料后模拟判为已过期而不是输入未变",
+        status.state == OUTDATED,
+        f"{status.state} {status.reason}",
+    )
+
+    revisions = []
+    for _ in range(3):
+        apply_physics(bpy.context, [root], {"material": "CONCRETE"})
+        revisions.append(asset.physics_record(root)["rev"])
+    check("连续应用的修订号单调递增", revisions == sorted(set(revisions)), str(revisions))
+
+
+def case_ground_normals_face_out():
+    """预设地面的六个面法线朝外, 朝下的起动被地面挡住并计入报告
+
+    修复前绕序让法线全部朝内, 起动受阻判定把朝下的起动误判成没有顶着墙
+    """
+    sim_scene(gravity=False, end=10)
+    root, _shards = physical("Wall", count=8, activation="FROZEN")
+    added = add_ground(bpy.context, [root])
+    mesh = added.ground.data
+    outward = []
+    for polygon in mesh.polygons:
+        center = sum((mesh.vertices[index].co for index in polygon.vertices), Vector()) / len(
+            polygon.vertices
+        )
+        outward.append(polygon.normal.dot(center.normalized()) > 0.0)
+    check("预设地面六个面的法线都朝外", all(outward), str(outward))
+
+    # 整面墙被向下推, 压在地面上
+    push = add_driver(
+        bpy.context,
+        drivers.PUSH,
+        location=(0.0, 0.0, 1.0),
+        frame=5,
+        speed=6.0,
+        falloff="CONSTANT",
+        spread=0.0,
+        max_spin=0.0,
+    )
+    push.rotation_euler = (3.141592653589793, 0.0, 0.0)
+    push.scale = (5.0, 5.0, 5.0)
+    bpy.context.view_layer.update()
+    result = bake(bpy.context, [root], {})
+    check("向下推的起动被预设地面挡住并计入报告", result.blocked > 0, str(result.blocked))
+
+    scene = bpy.context.scene
+    lowest = float("inf")
+    for frame in (5, 6, 8):
+        scene.frame_set(frame)
+        lowest = min(
+            lowest, min(shard.matrix_world.translation.z for shard in asset.shards_of(root))
+        )
+    check("碎块没有被推进地面以下", lowest > added.top - 1.0, f"{lowest:.3f} 对 {added.top:.3f}")
+
+
 def main():
     """注册插件后运行全部场景"""
     registration.register()
@@ -1400,6 +1558,10 @@ CASES = (
     case_roles_zone,
     case_roles_curve_flow,
     case_projectile,
+    case_projectile_off_origin,
+    case_zero_scale_driver,
+    case_physics_rev_survives_removal,
+    case_ground_normals_face_out,
     case_mass_response,
     case_quality_and_substeps,
     case_affected_and_preview,

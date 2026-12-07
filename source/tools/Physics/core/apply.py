@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from mathutils import Matrix
 
 from ....common import asset, rigidbody
-from ....common.blender_context import mesh_edit
+from ....common.blender_context import mesh_edit, vertex_coordinates
 from ....common.created_data import CreatedData, WriteLog, run_all
 from ....common.geometry import convex_hull_volume, is_not_closed, vertex_mean, volume_centroid
 from ..constants import CHILD_SHAPE, MASS_MIN
@@ -31,7 +31,7 @@ class PhysicsResult:
     mass: float
     # 网格不封闭, 改用凸包体积的碎块数
     open_meshes: int
-    # 体积接近零, 质心退回顶点平均位置的碎块数
+    # 封闭但体积接近零, 质心退回顶点平均位置的碎块数
     degenerate: int
 
 
@@ -50,7 +50,7 @@ class _Tally:
 
 
 def _measure(shard):
-    """在网格局部坐标里量出体积与质心; 不封闭的网格用凸包体积与顶点平均位置
+    """在网格局部坐标里量出体积与质心; 不封闭的网格用凸包体积, 封闭但体积接近零的网格质心退回顶点平均位置
 
     shard 碎块物体
     返回 (体积, 质心, 是否封闭, 是否退化)
@@ -69,6 +69,18 @@ def _measure(shard):
         return abs(volume), centroid.copy(), closed, degenerate
 
 
+def _local_size(shard):
+    """碎块网格在局部坐标里的最大尺寸; 空网格按 1 处理
+
+    shard 碎块物体
+    返回 局部包围盒最长的一边
+    """
+    flat = vertex_coordinates(shard.data)
+    if not flat:
+        return 1.0
+    return max(max(flat[axis::3]) - min(flat[axis::3]) for axis in range(3)) or 1.0
+
+
 def _move_origin(shard, centroid, log):
     """把原点移到质心, 世界几何不变; 网格被多个物体共用或偏移极小时不动
 
@@ -76,7 +88,9 @@ def _move_origin(shard, centroid, log):
     centroid 局部坐标里的质心
     log 写前快照
     """
-    size = max(shard.dimensions) or 1.0
+    # 阈值与质心都用局部量: 质心是网格局部坐标, 尺寸也取局部包围盒
+    # 用 shard.dimensions (含缩放的世界尺寸) 会让大缩放的物体把真实偏心误判成"已在质心"
+    size = _local_size(shard)
     # 共用网格时改网格会连带改动别的物体; 偏移极小时再移动只会累积浮点误差
     if shard.data.users > 1 or centroid.length <= ORIGIN_EPSILON * size:
         return
@@ -147,22 +161,28 @@ def _check_shape(shards, values):
             )
 
 
-def _build_parts(context, world, shards, log):
+def _build_parts(context, world, shards, values, log):
     """为复合形状的子块建立刚体数据: 链接进刚体世界让 Blender 建立, 再移出以免它们单独参与模拟
 
     刚体数据移出后仍然保留, 父级据此取到子块的形状
+    只有碎块自己的碰撞形状是复合时才动子块; 凸包与网格形状不需要子块, 不改动用户放在子物体上的刚体
     context Blender 上下文
     world 刚体世界
     shards 碎块列表
+    values 参数值, 提供碰撞形状
     log 写前快照
     """
+    if values.collision_shape != "COMPOUND":
+        return
     parts = _compound_parts(shards)
     if not parts:
         return
-    rigidbody.link(world, parts)
-    rigidbody.unlink(world, parts)
-    log.add(lambda: rigidbody.remove_bodies(context, parts))
-    for part in parts:
+    # 原本就有刚体数据的子块不属于本次新建, 撤回时不能删除, 也不能改它们的碰撞形状
+    fresh = [part for part in parts if part.rigid_body is None]
+    rigidbody.link(world, fresh)
+    rigidbody.unlink(world, fresh)
+    log.add(lambda: rigidbody.remove_bodies(context, fresh))
+    for part in fresh:
         body = part.rigid_body
         if body is not None:
             log.set(body, "collision_shape", CHILD_SHAPE)
@@ -192,7 +212,8 @@ def _record(root, shards, values, log, summary):
     """
     previous = asset.physics_record(root)
     record = {key: getattr(values, key) for key in SCHEMA.specs}
-    record["rev"] = (previous or {}).get("rev", 0) + 1
+    # 修订号取自根集合上只增不减的计数器: 移除物理后重新应用也不会与上一次的修订号相同
+    record["rev"] = asset.next_physics_rev(root)
     record["shards"] = len(shards)
     record["mass"], record["open_meshes"] = summary
     # 撤回: 原来没有记录就清除, 有就写回旧记录
@@ -219,10 +240,10 @@ def _apply_asset(context, world, root, shards, values, log, tally):
     outside = [shard for shard in shards if not rigidbody.in_world(world, shard)]
     rigidbody.link(world, fresh)
     log.add(lambda: rigidbody.remove_bodies(context, fresh))
-    # 不改变世界成员: 原本不在世界里的碎块移出, 撤回时它们的刚体会被整体删除
+    # 不改变世界成员: 原本不在世界里的碎块移出; 本次新建刚体的碎块撤回时整体删除
     rigidbody.unlink(world, outside)
-    # 复合形状: 子块只要有刚体数据即可, 它们本身不参与模拟
-    _build_parts(context, world, shards, log)
+    # 复合形状才给子块建刚体数据, 凸包与网格形状不改动子物体
+    _build_parts(context, world, shards, values, log)
     unit_cube = rigidbody.unit_scale(context.scene) ** 3
     mass_total, open_total = 0.0, 0
     for shard in shards:
@@ -284,8 +305,12 @@ def remove(context, roots):
     """
     asset.validate(roots)
     shards = [shard for root in roots for shard in asset.shards_of(root)]
-    # 子块的刚体数据是复合形状用的, 随碎块一起删除
-    parts = _compound_parts(shards)
+    # 复合形状的子块刚体随碎块一起删除; 凸包与网格形状下子物体上的刚体是用户自己的, 不动
+    # 按各资产实际应用过的碰撞形状判断, 而不是面板上的当前值
+    compound = any(
+        (asset.physics_record(root) or {}).get("collision_shape") == "COMPOUND" for root in roots
+    )
+    parts = _compound_parts(shards) if compound else []
     rigidbody.remove_bodies(context, [*shards, *parts])
     for root in roots:
         asset.clear_physics_record(root)
@@ -315,7 +340,7 @@ def reset_rest(context, roots):
             asset.store_rest(shard, shard.matrix_world)
         # 修订号加一: 依赖旧静止姿态的模拟与绑定据此判为过期
         record = asset.physics_record(root)
-        record["rev"] += 1
+        record["rev"] = asset.next_physics_rev(root)
         asset.set_physics_record(root, record)
         count += len(shards)
     return count

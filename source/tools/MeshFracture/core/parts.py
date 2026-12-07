@@ -16,7 +16,7 @@ from ....common.created_data import CreatedData, run_all
 from ..errors import MeshFractureError
 from . import cell_objects, interior, islands, materials, overlap, shard_objects
 from .naming import NamingPlan
-from .pipeline import check_limit, output_collection
+from .output import check_limit, output_collection
 
 # 只有一个连通块的网格没有部件可言时的错误
 SINGLE_PART_MESSAGE = (
@@ -88,7 +88,11 @@ def _split_loose(whole, matrix, labels, count, owner, batch):
     parts = [None] * count
 
     def emit(index, bm):
-        """把一个连通块的 BMesh 写成部件网格, 材质槽与求值副本一致"""
+        """把一个连通块的 BMesh 写成部件网格, 材质槽与求值副本一致
+
+        index 连通块序号, 从 0 开始, 决定部件网格的名字
+        bm 这个连通块的 BMesh, 写出后不再使用
+        """
         # 路径只有一层, 网格直接用最终名字
         mesh = batch.new_mesh(f"{batch.naming.final_name(index + 1)}_mesh")
         bm.to_mesh(mesh)

@@ -108,7 +108,7 @@ def _check_prefix(cls, class_prefix, operator_prefix):
 
 
 def _check(framework_classes):
-    """在改动 Blender 状态之前拒绝不合规的工具声明, 缺少前缀与重名的类
+    """在改动 Blender 状态之前拒绝不合规的工具声明: 标识格式, 预设与规格的搭配, 缺少前缀与重名的类
 
     framework_classes 框架自己的类 (参数组与预设界面), 它们用通用前缀
     """

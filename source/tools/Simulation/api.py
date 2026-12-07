@@ -1,7 +1,7 @@
 """阶段入口 - 对显式给出的资产根集合烘焙或复位模拟, 添加预设地面; 配置缺失字段取默认值
 
 bake 同步执行到底; bake_steps 是生成器, 每推进一帧产出一次进度, 供可取消的界面任务使用
-这些入口都先检查运行锁: 同一时间只允许一个模拟任务
+bake 持有运行锁, reset 与 add_ground 先确认没有任务在运行; bake_steps 自己不碰锁, 由调用方持有
 """
 
 from .core import task
@@ -43,13 +43,7 @@ def bake(context, roots, config):
     返回 SimulationResult
     """
     with task.holding():
-        steps = bake_steps(context, roots, config)
-        # 逐帧推进到底, 生成器的返回值在 StopIteration 里
-        while True:
-            try:
-                next(steps)
-            except StopIteration as stop:
-                return stop.value
+        return task.drain(bake_steps(context, roots, config))
 
 
 def reset(context, roots):

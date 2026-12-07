@@ -15,6 +15,8 @@ BAKED_CACHE_MESSAGE = "Free the rigid body cache bake first"
 GROUND_MARK = "_qd_ground"
 # 新建的刚体世界成员集合名, 与 Blender 自己新建时的名字一致
 WORLD_COLLECTION_NAME = "RigidBodyWorld"
+# 模拟烘焙工具在场景参数根上的字段名; 预览与子步建议要按烘焙的时间换算, 经这里读取
+SIMULATION_TOOL_ID = "simulation"
 
 
 class RigidBodyError(DomainError):
@@ -152,3 +154,18 @@ def frame_seconds(scene, time_scale):
     返回 每帧经过的模拟秒
     """
     return time_scale * scene.render.fps_base / scene.render.fps
+
+
+def bake_timing(scene):
+    """场景上模拟烘焙设置给出的起始帧与时间缩放; 驱动预览与子步建议都按它换算时间
+
+    模拟工具的标识在这里集中读一次: 驱动预览要的是烘焙实际会用的时间换算,
+    工具之间不互相导入, 也不各自记对方的标识
+    scene 场景
+    返回 (起始帧, 时间缩放); 场景上没有模拟设置时取场景起始帧与 1.0
+    """
+    settings = getattr(scene.qd_settings, SIMULATION_TOOL_ID, None)
+    if settings is None:
+        return scene.frame_start, 1.0
+    start = scene.frame_start if settings.use_scene_range else settings.frame_start
+    return start, settings.time_scale

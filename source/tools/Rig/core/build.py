@@ -7,6 +7,7 @@
 每个阶段产出一次进度, 供可取消的界面任务使用
 """
 
+import traceback
 import uuid
 from dataclasses import dataclass
 from time import perf_counter
@@ -192,8 +193,8 @@ def _read(root):
 def _bone_names(bound):
     """给有骨骼的碎块起骨骼名: 按碎块路径的顺序平铺编号, b_001, b_002, ...
 
-    碎块列表已按路径排序, 所以编号确定; 绑定静止碎块时每块碎块都有骨骼, 编号与碎块一一对应,
-    不随模拟里哪些碎块会动而变化; 骨骼到碎块的映射另记在绑定记录里
+    碎块列表已按路径排序, 所以编号确定; 除合并成静止整体的碎块外每块都有骨骼,
+    编号与其余碎块一一对应, 不随模拟里哪些碎块会动而变化; 骨骼到碎块的映射另记在绑定记录里
     bound 有骨骼的碎块在碎块列表里的序号
     返回 与 bound 同序的骨骼名列表
     """
@@ -359,7 +360,12 @@ def _toggles(plan_swap, bone_names, armature_index, still, idle=False):
     start, scale = plan_swap.start, plan_swap.hidden
 
     def keys(frame, visible):
-        """一根骨骼的缩放关键帧; visible 为真表示它在开关帧之前显示 (原物体)"""
+        """一根骨骼的缩放关键帧; visible 为真表示它在开关帧之前显示 (原物体)
+
+        frame 开关帧; 待机动作不用它, 改用起止两帧
+        visible 这一方在开关帧之前是否显示
+        返回 [(帧, 缩放), ...]
+        """
         if idle:
             return swap.idle_keys(start, plan_swap.length, visible, scale)
         return swap.toggle_keys(start, frame, visible, scale)
@@ -492,8 +498,8 @@ def _build_one(context, root, values, tracker, log):
         sources = items if plan_swap is None else [*items, plan_swap.source]
         check.require_ascii([asset.source_label(root), *material_names(sources)])
     base = _anchored(result, still, values)
-    # 设计上静止的碎块合成静止整体, 没有骨骼; 其余不动的碎块: 绑定静止碎块时每块都有骨骼, 骨架只由碎块本身
-    # 与锚定设置决定, 与模拟里哪些碎块会动无关, 不同模拟可以共用; 否则它们没有骨骼, 并入 root 或 still
+    # 设计上静止的碎块合成静止整体, 没有骨骼; 其余不动的碎块: 绑定静止碎块时每块都有骨骼, 锚定碎块确实
+    # 没动时骨架只由碎块本身与锚定设置决定, 与模拟里哪些碎块会动无关, 不同模拟可以共用; 否则它们没有骨骼, 并入 root 或 still
     if values.bind_still:
         bound, loose = [index for index in range(len(items)) if index not in base], []
     else:
@@ -595,28 +601,80 @@ def _restore_rig(root, previous):
         asset.set_rig_result(root, record, collection)
 
 
-def _commit(pending):
-    """全部资产都校验通过后提交: 删除旧导出, 把临时名改成最终名字
+def _yield_names(item, log):
+    """把旧导出集合里本插件的产物改成临时名, 给新绑定让出最终名字
 
+    只改带本资产绑定阶段标记的物体: 用户自己放进旧集合的物体与它们的数据原样保留
+    item Pending
+    log 写前快照, 改名失败时据此恢复
+    """
+    asset_id = shards.asset_of(item.root)
+    for obj in item.old.objects:
+        if not asset.owned(obj, asset_id, asset.RIG_STAGE):
+            continue
+        log.set(obj, "name", BUILDING_PREFIX + obj.name)
+        if obj.data is not None:
+            log.set(obj.data, "name", BUILDING_PREFIX + obj.data.name)
+        # 旧动作也要让出名字, 否则新动作改名时会被 Blender 加 .001 后缀
+        for action in (
+            obj.animation_data.action if obj.animation_data else None,
+            asset.idle_action(obj),
+        ):
+            if action is not None:
+                log.set(action, "name", BUILDING_PREFIX + action.name)
+    log.set(item.old, "name", BUILDING_PREFIX + item.old.name)
+
+
+def _final_names(item, log):
+    """把新绑定的临时名改成最终名字
+
+    item Pending
+    log 写前快照, 改名失败时据此恢复
+    """
+    collection = item.collection
+    for obj in collection.objects:
+        final = obj.name.removeprefix(BUILDING_PREFIX)
+        log.set(obj, "name", final)
+        if obj.data is not None:
+            log.set(obj.data, "name", final)
+        if obj.animation_data and obj.animation_data.action:
+            log.set(obj.animation_data.action, "name", ACTION_PREFIX + final)
+        idle = asset.idle_action(obj)
+        if idle is not None:
+            log.set(idle, "name", ACTION_PREFIX + final + IDLE_SUFFIX)
+    log.set(collection, "name", asset.source_label(item.root) + EXPORT_SUFFIX)
+
+
+def _commit(pending, log):
+    """全部资产都校验通过后提交: 把临时名改成最终名字
+
+    这里只改名, 不删除任何东西: 旧导出集合留到提交之后由 _discard_old 删除,
+    删除中途失败时新绑定已经生效, 场景不会停在既丢旧绑定又没有新绑定的状态
+    改名可能与旧导出集合里的物体撞名而得到 .001 后缀, 所以先让旧集合整体改成临时名
+    pending Pending 列表
+    log 写前快照, 改名失败时据此恢复
+    """
+    for item in pending:
+        # 旧导出与新建的临时集合不是同一个才需要让出名字
+        if item.old is not None and item.old != item.collection:
+            _yield_names(item, log)
+    for item in pending:
+        _final_names(item, log)
+
+
+def _discard_old(pending):
+    """提交之后删除各资产的旧导出集合
+
+    每一步单独捕获异常: 清理失败只留下过期的旧导出集合, 状态判定会把它报为已过期
     pending Pending 列表
     """
     for item in pending:
-        # 旧导出与新建的临时集合不是同一个才需要删除; 用户放进旧集合的物体保留
-        if item.old is not None and item.old != item.collection:
+        if item.old is None or item.old == item.collection:
+            continue
+        try:
             asset.remove_rig_collection(item.old, shards.asset_of(item.root))
-    # 先删旧的再改名: 否则新旧同名, 改名会得到 .001 后缀
-    for item in pending:
-        collection = item.collection
-        for obj in collection.objects:
-            final = obj.name.removeprefix(BUILDING_PREFIX)
-            obj.name = final
-            obj.data.name = final
-            if obj.animation_data and obj.animation_data.action:
-                obj.animation_data.action.name = ACTION_PREFIX + final
-            idle = asset.idle_action(obj)
-            if idle is not None:
-                idle.name = ACTION_PREFIX + final + IDLE_SUFFIX
-        collection.name = asset.source_label(item.root) + EXPORT_SUFFIX
+        except Exception:
+            traceback.print_exc()
 
 
 def build_steps(context, roots, values):
@@ -639,11 +697,13 @@ def build_steps(context, roots, values):
         # 先逐个构建并校验, 全部通过后才统一提交: 多资产时一个失败不能让另一个丢掉旧导出
         for root in roots:
             pending.append((yield from _build_one(context, root, values, tracker, log)))
-        _commit(pending)
+        _commit(pending, log)
         committed = True
     finally:
         # 失败或被取消时撤回对记录的改动并回收新建的数据; 成功时只还原现场
         steps = [] if committed else [log.undo, tracker.rollback]
         steps.append(lambda: _restore_view(context, selection, active, frame))
         run_all(steps)
+    # 提交之后才删除旧导出集合: 删除失败只留下过期的旧集合, 不影响已经生效的新绑定
+    _discard_old(pending)
     return [item.result for item in pending]

@@ -103,6 +103,7 @@ def _check_parents(pairs):
 def _check_animation(pairs):
     """碎块的动作只能是本插件为同一资产建立的模拟动作, 交接需要独占碎块的动画
 
+    NLA 轨道与变换驱动器同样会改写碎块的变换通道, 交接关键帧会被它们覆盖, 一并拒绝
     pairs [(根集合, 碎块列表), ...]
     """
     for root, items in pairs:
@@ -114,6 +115,20 @@ def _check_animation(pairs):
             if action is not None and not asset.owned(action, asset_id, STAGE):
                 raise SimulationError(
                     'Shard "{name}" has its own animation; clear it before simulating',
+                    name=shard.name,
+                )
+            if data is None:
+                continue
+            # NLA 轨道里的动作同样会驱动变换通道
+            if any(not track.mute for track in data.nla_tracks):
+                raise SimulationError(
+                    'Shard "{name}" has NLA tracks; clear them before simulating',
+                    name=shard.name,
+                )
+            # 驱动器直接改写属性, 不经过动作
+            if data.drivers:
+                raise SimulationError(
+                    'Shard "{name}" has drivers on its transform; remove them before simulating',
                     name=shard.name,
                 )
 
@@ -160,7 +175,7 @@ def suggestion(context, roots, values):
     # 物理过期时不能编译计划
     if any(physics_status(root).state != CURRENT for root in roots):
         return 0, False
-    # 面板每次绘制都会调用本函数, 输入不满足时静默返回而不是报错
+    # 面板重绘时经缓存调用本函数, 输入变化才真正进来; 输入不满足时静默返回而不是报错
     try:
         start, _end, dt = _timing(scene, values)
         snapshots = [drivers.snapshot(obj) for obj in drivers.driver_objects(scene)]

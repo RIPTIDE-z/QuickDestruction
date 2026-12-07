@@ -6,6 +6,8 @@
 同一时间只允许一个任务: 运行锁在 common.busy 里, 载入文件与停用插件时经它取消正在运行的任务
 """
 
+import traceback
+
 import bpy
 from bpy.app.handlers import persistent
 
@@ -53,7 +55,7 @@ class LongTaskOperator(ToolOperator):
 
     begin 读完全部输入并返回任务的生成器, 输入不满足时抛出领域错误
     运行期间的状态都在 invoke 里建立, 成员如下:
-        _steps 任务的生成器, 还没有开始或已释放时为 None
+        _steps 任务的生成器, 还没有开始时为 None; 任务结束后它仍是已耗尽的生成器, 不会被置回 None
         _timer 推进用的定时器, 没有时为 None
         _manager 窗口管理器, 释放进度条与定时器时用
         _workspace 工作区, 释放状态栏文字时用, 可以为 None
@@ -109,11 +111,7 @@ class LongTaskOperator(ToolOperator):
         steps = self.begin(context)
         # 同步执行也要持有运行锁, 期间其他入口被拒绝
         with busy.holding():
-            while True:
-                try:
-                    next(steps)
-                except StopIteration as stop:
-                    return self.report_text(stop.value)
+            return self.report_text(busy.drain(steps))
 
     def invoke(self, context, _event):
         """界面调用: 先推进第一步, 校验错误立即报告; 之后由定时器逐步推进
@@ -226,13 +224,20 @@ class LongTaskOperator(ToolOperator):
 
     def _release_interface(self):
         """释放定时器, 进度条, 状态栏与运行锁; 可以重复调用"""
-        # 只有定时器存在时才有进度条需要结束
-        if self._timer is not None:
-            self._manager.event_timer_remove(self._timer)
-            self._timer = None
-            self._manager.progress_end()
-        if self._workspace is not None:
-            self._workspace.status_text_set(None)
+        # 每一步单独捕获: 窗口管理器失效时抛错不能让运行锁一直占着, 否则插件从此无法使用
+        try:
+            # 只有定时器存在时才有进度条需要结束
+            if self._timer is not None:
+                self._manager.event_timer_remove(self._timer)
+                self._timer = None
+                self._manager.progress_end()
+        except Exception:
+            traceback.print_exc()
+        try:
+            if self._workspace is not None:
+                self._workspace.status_text_set(None)
+        except Exception:
+            traceback.print_exc()
         busy.release(self._abort)
 
     def _release(self):

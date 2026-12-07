@@ -279,7 +279,7 @@ class Schema:
         return Values(self.validate({**self.defaults(), **data}))
 
     def write(self, owner, data):
-        """校验后整体写入参数组, 任一字段赋值失败时恢复全部原值
+        """校验后整体写入参数组, 赋值抛出 TypeError, ValueError 或 RuntimeError 时恢复全部原值
 
         owner 要写入的参数组
         data 字段字典, 可以只含部分字段

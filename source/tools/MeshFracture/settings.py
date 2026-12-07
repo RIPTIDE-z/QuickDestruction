@@ -524,22 +524,15 @@ def cuts_selected(values):
     return bakes_booleans(values) and values.use_cut_selected
 
 
-def uses_interior(values):
-    """是否需要区分内部断面: 断面顶点组与锐边都要按面隐藏标记判定断面
-
-    values 参数值或参数组
-    返回 需要为真
-    """
-    return values.use_interior_vgroup or values.use_sharp_edges
-
-
 def finishes_interior(values):
     """是否在最后做断面收尾
 
+    烘焙了布尔结果就要做: 断面面属性 qd_interior 是资产契约的一部分, 绑定构建据它生成断面 UV,
+    读不到属性时会静默跳过; 断面顶点组与锐边在收尾里按各自的开关决定
     values 参数值或参数组
     返回 需要为真
     """
-    return bakes_booleans(values) and uses_interior(values)
+    return bakes_booleans(values)
 
 
 def splits_islands(values):
