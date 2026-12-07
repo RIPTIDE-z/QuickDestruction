@@ -277,7 +277,7 @@ paths = export_fbx(context, root, {"engine": "UNREAL", "directory": "D:/out"})
 
 | 函数 | 契约 |
 | --- | --- |
-| `generate_fragments(context, sources, config, *, rng=None)` | 返回 `MeshFractureResult(shards, source_to_shards, source_to_asset, seconds)`；见下文 |
+| `generate_fragments(context, sources, config, *, rng=None)` | 返回 `MeshFractureResult(shards, source_to_shards, source_to_asset, seconds, overlaps=...)`；`overlaps` 只在"仅切选中的部件"时可能非空；见下文 |
 | `source_issues(context, sources)` | 返回 `{源物体: 问题集合}`，仅包含体检发现问题的网格物体，问题标识为 `NOT_CLOSED` 与 `SELF_INTERSECTING` |
 | `make_asset_unique(obj)` | 给复制出来的资产换新标识，返回它的根集合 |
 | `apply_physics`、`remove_physics`、`reset_rest` | 见[物理设置](../使用说明/Physics.md#阶段-api) |
@@ -306,17 +306,31 @@ API 在退出时尝试恢复原选择和活动物体；生成算子成功后另�
 | `core/pipeline.py` | 输入检查、首次切割、递归、收尾、硬上限与失败清理 |
 | `core/sampling.py`、`cells.py`、`cell_objects.py` | 种子采样、半空间求交、凸包及材质和数据层初始化 |
 | `core/boolean.py`、`intersect.py` | 求值快照、Exact 求交、结果校验（越界与内外复核）与布尔烘焙；封闭性判定在 `common/geometry.py`，嵌套曲面的朝向判定在 `common/hollow.py`（切割与绑定构建共用） |
-| `core/shell.py` | 关闭"填充实体"时，为首次切割准备把内腔曲面翻向朝内的临时布尔操作数，取回结果后丢弃；源物体不改动 |
+| `core/operand.py`、`selection.py` | 首次切割的布尔操作数：源物体求值网格的临时副本，取回结果后丢弃，源网格不被改写（链接库网格也能切）；副本上写来源面序号 `qd_source_face`、点域颜色的面角副本、清掉面隐藏标记，关闭"填充实体"时翻转内腔曲面；"仅切选中的部件"时按面选择取连通块，`selection.with_nested` 把互相嵌套的封闭连通块一并加入，其余连通块按 `cut_unsplit` 分组拆成不切部件的网格（`islands.split_by_labels`）；保留布尔修改器时操作数就是源物体 |
+| `core/uncut.py` | 不切的部件在递归之后放进结果：并入最近的碎块（世界求交树最近距离），或建成新碎块并接在首次切割之后编号；与包围盒碰得到的碎块做 `overlap.find_overlaps`（只查涉及部件的对），结果在 `MeshFractureResult.overlaps` |
+| `core/point_colors.py` | Exact 求交不传递点域属性的值：首次切割前把点域颜色复制成面角副本，收尾时按外表面面角平均换算回点域，只连断面的顶点取最近外表面顶点的颜色 |
 | `core/parts.py`、`overlap.py` | 部件转碎块：一个物体按共享边分连通块（`islands.face_labels` 并查集，再由 `islands.split_by_labels` 递归对半拆成各块网格，游离点边先清掉），多个物体每个物体一个部件（求值副本直接成为碎块网格，源物体由 BMesh 合并各副本得到，不用 `join` 算子）；几何原样保留，不修补；碎块的材质槽与断面材质槽、`qd_interior` 面属性、`Interior` 顶点组与切割一致（`interior.finish_original`）；`NamingPlan` 建与切割一致的资产（间隙 0，不空心），名字创建时就是最终名；`overlap.find_overlaps` 只检测不修复重叠（包围盒扫描找候选对，求交树缩小三角形，沿边射线判穿插，射线奇偶判包住），结果在 `MeshFractureResult.overlaps` |
 | `core/materials.py` | 断面材质槽检查；断面材质索引指向最后一个槽之后时给碎块加 `<第一个材质名>_Interior`（同名复用，新建的登记进回收账本），切割与按 UV 岛拆分共用 |
 | `core/uv_split.py` | 按 UV 岛拆分：求 UV 岛，按间距、背对背、覆盖率与互为最佳配对薄壳的内外层岛，只在配对岛之间按环距离桥接侧壁（侧壁带隐藏标记，交给 `interior.finish_interior` 收尾），桥接后检查封闭性并报告 `open_shards`；每段侧壁按弧长与壳厚展开成独立的长条 UV，写进每个 UV 层并记 `qd_interior_uv`（`Rig/core/interior.box_project` 跳过这些面）；未拆分的连通块按 `uv_unsplit` 处理；碎块网格由按分组递归对半拆开的 BMesh 得到；资产同 `parts.py` |
 | `core/recursion.py`、`allocation.py` | 候选选择与碎块预算分配；后者是纯数值逻辑 |
-| `core/cleanup.py`、`islands.py` | 焊接、清理、非平面面三角化、孤岛拆分及最终面合并 |
+| `core/cleanup.py`、`islands.py` | 焊接、清理、非平面面三角化、孤岛拆分及最终面合并；最终面合并按 `qd_source_face` 只合并两侧来自同一源面或都是断面的边，只溶解连着断面的顶点，源网格原有的边与顶点保持不变，合并后删除该属性 |
 | `core/isolation.py` | 临时排除已完成碎块，当前父块与新碎块使用工作集合；实时重绘时停用 |
 | `core/interior.py`、`shard_objects.py`、`naming.py` | 断面处理、物体操作、路径命名、集合组织与资产清单 |
 | `core/diagnosis.py` | 非流形与自相交体检；共享顶点的面对不参与自相交判定 |
 
 每次切割建立一份源网格数值快照；批次先准备胞体与修改器，再统一刷新并取回结果。递归中间结果先清理和三角化，以降低后续布尔处理非平面面的风险；共面面合并留到全部切割结束后，对最终碎块及保留的父碎块执行。
+
+切割期间碎块上的两种临时数据靠布尔求交的属性传递：Exact 求交把操作数上面域与面角域属性的值带到结果上，胞体自己的面取默认值 0；点域属性的值不带。所以来源面序号写成面属性（0 即断面），点域颜色存成面角副本；递归时父碎块就是操作数，两者随父碎块继续传下去。
+
+```mermaid
+flowchart LR
+    S[源物体求值网格] --> O["临时操作数<br/>qd_source_face / 颜色面角副本"]
+    S -->|仅切选中的部件| L[不切部件的网格]
+    O --> C[首次切割与递归]
+    C --> U[放进不切的部件<br/>并入或新建碎块]
+    L --> U
+    U --> F["收尾: 点域颜色换算回来<br/>只合并切割产生的边<br/>删除临时属性"]
+```
 
 ## 其他工具的模块
 

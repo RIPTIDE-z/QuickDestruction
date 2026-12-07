@@ -8,7 +8,7 @@
         每个源物体一个集合且碎块集中在 <源>_Shards,
        超长中文源名也不会撞名
     5. 失败处理: 注入异常后本次新建的数据全部回收, 源物体状态还原
-    6. 输入边界: 碎块硬上限与未知参数被拒绝, 链接库网格只在标记断面时被拒绝
+    6. 输入边界: 碎块硬上限与未知参数被拒绝, 链接库网格无论是否标记断面都能切割
     7. 重设原点: 碎块原点等于切割时顶点的平均位置, 世界几何不动
     8. 保留父碎块: 2 到 5 轮递归下父块只被切一次, 按层移进 Src_Parents_L<层>,
         名字能从路径对应到父级,
@@ -18,7 +18,7 @@
     10. 点接触的部分: 默认参数切割猴头, 封闭父块的体积都被子块接住, 没有没有面的空碎块
     11. 首次切割种子数: 为 0 时跟随碎块总数上限, 超过总数上限被拒绝, 上限之内的结果不变
     12. 孤岛拆分: 平板状的胞体与圆环相交成两段, 打开时拆成两块, 关闭时留在同一块里
-    13. 共面面合并: 网格化的立方体切割后碎块里没有残留的共面边
+    13. 共面面合并: 网格化的立方体切割后, 切割产生的共面边都被合并, 源网格原有的网格线保留, 临时面属性已删除
     14. 种子扰动: 扰动改变结果, 同一随机种子可复现
     15. 材质与数据层: 碎块保留材质槽与链接方式, UV 与颜色层, 断面材质只落在断面上
     15b. 自动断面材质: 断面材质索引指向最后一个槽之后时碎块多一个 <第一个材质>_Interior 槽,
@@ -526,30 +526,64 @@ def subdivided_cube(cuts=2):
     return obj
 
 
-def coplanar_edges(shards, limit=5e-4):
-    """碎块内两侧面几乎共面的边数; 这样的边应当已经被合并掉"""
-    total = 0
+def on_grid_line(start, end, lines, tolerance=1e-4):
+    """边是否落在源立方体的网格线上: 沿某个坐标轴, 另外两个坐标都是网格线坐标"""
+    for axis in range(3):
+        others = [index for index in range(3) if index != axis]
+        if all(
+            any(
+                abs(start[i] - value) < tolerance and abs(end[i] - value) < tolerance
+                for value in lines
+            )
+            for i in others
+        ):
+            return True
+    return False
+
+
+def coplanar_edges(shards, lines, limit=5e-4):
+    """碎块内两侧面几乎共面的边数, 按是否落在源网格线上分开数: (切割产生的, 源网格原有的)"""
+    cut_made, original = 0, 0
     for shard in shards:
         bm = bmesh.new()
         bm.from_mesh(shard.data)
-        total += sum(
-            1
-            for edge in bm.edges
-            if len(edge.link_faces) == 2 and edge.calc_face_angle(0.0) < limit
-        )
+        matrix = shard.matrix_world
+        for edge in bm.edges:
+            if len(edge.link_faces) != 2 or edge.calc_face_angle(0.0) >= limit:
+                continue
+            start, end = (matrix @ vert.co for vert in edge.verts)
+            if on_grid_line(start, end, lines):
+                original += 1
+            else:
+                cut_made += 1
         bm.free()
-    return total
+    return cut_made, original
 
 
 def case_final_merge():
-    """最终合并共面面: 网格化的立方体切割后, 碎块里不再有两侧几乎共面的边"""
+    """最终合并共面面: 网格化的立方体切割后, 切割产生的共面边都被合并, 源网格原有的网格线保留
+
+    源网格原有的边分隔着 UV 岛, 材质与布线, 合并掉会破坏 UV 与顶点色, 所以必须保留
+    """
     source = subdivided_cube()
     faces = len(source.data.polygons)
     seeds(source, 6, 0.9, 4)
     result = cut([source], {**BASE, "recursion": 0}, "")
-    left = coplanar_edges(result.shards)
-    print(f"   源 {faces} 个面, 切成 {len(result.shards)} 块, 剩余共面边 {left}")
-    check("没有残留的共面边", left == 0, str(left))
+    # 边长 2 的立方体每个面切成 3x3, 网格线坐标是 -1, -1/3, 1/3, 1
+    lines = (-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0)
+    cut_made, original = coplanar_edges(result.shards, lines)
+    print(
+        f"   源 {faces} 个面, 切成 {len(result.shards)} 块, "
+        f"切割产生的共面边 {cut_made}, 保留的源网格线 {original}"
+    )
+    check("切割产生的共面边都已合并", cut_made == 0, str(cut_made))
+    check("源网格原有的网格线保留", original > 0, str(original))
+    leftover = [
+        shard.name
+        for shard in result.shards
+        if shard.data.attributes.get("qd_source_face") is not None
+    ]
+    check("临时的来源面序号已删除", not leftover, str(leftover))
 
 
 def case_seed_jitter():
@@ -917,7 +951,7 @@ def case_created_data_failures():
 
 
 def case_limits():
-    """碎块硬上限与未知参数被拒绝; 链接库网格只在需要改写隐藏标记时被拒绝"""
+    """碎块硬上限与未知参数被拒绝; 切割不改写源网格, 链接库网格也能切割"""
     reset()
     source = cube("Src")
     seeds(source, 12, 0.9, 7)
@@ -946,12 +980,10 @@ def case_limits():
             target.meshes = ["Linked"]
         linked = bpy.data.objects.new("UsesLinked", target.meshes[0])
         bpy.context.collection.objects.link(linked)
-        expect_error(
-            "标记断面时链接库网格被拒绝",
-            MeshFractureError,
-            lambda: cut([linked], BASE),
-        )
-        # 不标记断面时布尔只读取源网格, 链接库网格也能切割
+        # 切割只读源网格, 求交用的是它的临时副本; 标记断面时链接库网格也能切割
+        marked = {"recursion": 0, "use_sharp_edges": True, "use_interior_vgroup": True}
+        shards = cut([linked], marked).shards
+        check("标记断面时链接库网格可以切割", len(shards) > 0, f"{len(shards)} 块")
         plain = {"recursion": 0, "use_sharp_edges": False, "use_interior_vgroup": False}
         shards = cut([linked], plain).shards
         check("不标记断面时链接库网格可以切割", len(shards) > 0, f"{len(shards)} 块")

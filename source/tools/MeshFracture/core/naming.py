@@ -65,12 +65,13 @@ class ShardBatch:
         obj.location = location
         return obj
 
-    def number(self, cells):
+    def number(self, cells, start=1):
         """按顺序给本批碎块编号, 在被切物体的路径后追加序号并写入碎块标记与资产标识
 
-        cells 本批碎块物体, 序号从 1 起按顺序给
+        cells 本批碎块物体, 按顺序给序号
+        start 第一块的序号; 只切选中部件时不切的部件接在切出的碎块之后编号
         """
-        for index, cell in enumerate(cells, 1):
+        for index, cell in enumerate(cells, start):
             naming = self.naming
             shards.mark(cell, naming.source_name, (*self.path, index), naming.asset_id)
 
@@ -89,6 +90,8 @@ class NamingPlan:
         hollow 资产是否把内层曲面当作空腔, 为 None 时由参数决定
         """
         source_name = source.name
+        # 源物体, 不切的部件建成碎块时要按它补断面材质槽与材质链接方式
+        self.source = source
         # 源物体名在首次切割前固定, 标记里记录完整名
         self.source_name = source_name
         # 名字里用的源物体名, 按 UTF-8 字节截短, 不截断多字节字符

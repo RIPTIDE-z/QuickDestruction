@@ -53,6 +53,19 @@ def _draw_source(layout, owner):
 
 # 按 UV 岛拆分子面板的字段
 UV_FIELDS = ("uv_map", "use_uv_selected", Expand("uv_unsplit"), "strip_uv_scale")
+# 切割页选中部件子面板的字段
+SELECTED_FIELDS = ("use_cut_selected", Expand("cut_unsplit"))
+
+
+def _draw_selected(layout, owner):
+    """切割页的选中部件子面板: 字段之外, 开启只切选中部件时提示选择来自编辑模式
+
+    layout 要绘制到的布局
+    owner 参数组
+    """
+    draw_fields(layout, owner, SCHEMA, SELECTED_FIELDS, _param_active)
+    if owner.use_cut_selected:
+        layout.label(text="Uses the faces selected in Edit Mode", text_ctxt=CONTEXT, icon="INFO")
 
 
 def _draw_uv(layout, owner):
@@ -102,6 +115,13 @@ GROUPS = (
             "recursion_chance_select",
             "use_keep_parents",
         ),
+        show=_page("CUT"),
+    ),
+    ParamGroup(
+        "Selected Parts",
+        SELECTED_FIELDS,
+        draw=_draw_selected,
+        closed=True,
         show=_page("CUT"),
     ),
     ParamGroup("Cell Shape", ("cell_scale",), closed=True, show=_page("CUT")),
@@ -164,24 +184,79 @@ def _param_active(owner, key):
 METHOD_MODES = {"CUT": {"OBJECT"}, "PARTS": {"OBJECT"}, "UV_ISLANDS": {"OBJECT", "EDIT_MESH"}}
 
 
-def _can_apply(context, method="CUT"):
-    """当前模式能执行该破碎方式且选中了可编辑网格时启用生成按钮
+# 切割开启只切选中部件时也要读编辑模式里的面选择, 同样接受编辑模式
+SELECTED_CUT_MODES = {"OBJECT", "EDIT_MESH"}
+
+
+def _modes(owner):
+    """当前参数下生成按钮接受的模式
+
+    owner 参数组
+    返回 模式集合
+    """
+    if owner.method == "CUT" and owner.use_cut_selected:
+        return SELECTED_CUT_MODES
+    return METHOD_MODES[owner.method]
+
+
+def _can_apply(context, owner):
+    """当前模式能执行当前破碎方式且选中了可编辑网格时启用生成按钮
 
     context Blender 上下文
-    method 破碎方式
+    owner 参数组
     返回 可以生成为真
     """
     return (
-        context.mode in METHOD_MODES[method]
+        context.mode in _modes(owner)
         and context.scene is not None
         and any(obj.type == "MESH" for obj in context.selected_editable_objects)
     )
+
+
+def _leave_edit_mode():
+    """编辑模式里的面选择要回到物体模式才写进网格数据, 切割与拆分也只能在物体模式进行
+
+    返回 原来在编辑模式为真, 失败时调用方据此回到编辑模式
+    """
+    if bpy.context.mode != "EDIT_MESH":
+        return False
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return True
 
 
 # 源网格问题提示框的宽度, 单位是像素
 DIALOG_WIDTH = 420
 # 重叠告警里最多列出的碎块对数
 OVERLAP_NAMES_SHOWN = 5
+
+
+def _overlap_warning(operator, message, overlaps):
+    """有互相重叠的碎块时把成功信息升级成警告并列出前几对; 没有时原样返回信息
+
+    重叠只告警不修复: 模拟里重叠的碰撞体会被猛地推开, 要让用户知道是哪几对
+    operator 发出报告的算子
+    message 成功信息
+    overlaps 互相重叠的碎块对
+    返回 没有重叠时为成功信息, 否则为 None, 警告已经发出
+    """
+    if not overlaps:
+        return message
+    names = ", ".join(f"{a.name} / {b.name}" for a, b in overlaps[:OVERLAP_NAMES_SHOWN])
+    if len(overlaps) > OVERLAP_NAMES_SHOWN:
+        names += ", ..."
+    operator.report(
+        {"WARNING"},
+        message
+        + " "
+        + tr_report(
+            CONTEXT,
+            "{count} pairs of shards overlap and may push each other apart in the "
+            "simulation: {names}",
+            count=len(overlaps),
+            names=names,
+        ),
+    )
+    return None
 
 
 class QD_MESH_FRACTURE_OT_generate(ToolOperator, Operator):
@@ -198,18 +273,23 @@ class QD_MESH_FRACTURE_OT_generate(ToolOperator, Operator):
     bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
     # 提示框里列出的问题清单, 由 invoke 填写
     issues: ClassVar[list] = []
+    # 是否从编辑模式进来: 只切选中部件时可以在编辑模式里点生成, 取消或失败时回到编辑模式
+    from_edit: ClassVar[bool] = False
 
     def invoke(self, context, _event):
         """源网格不封闭或自相交时先弹窗说明后果, 由用户决定是否继续; 没有问题时直接切割
 
+        从编辑模式进来时先回到物体模式: 面选择这时才写进网格, 体检也要读最新的网格
         context Blender 上下文
         _event 触发事件, 不使用
         返回 算子返回集合
         """
+        self.from_edit = _leave_edit_mode()
         # 体检出错也走失败报告, 不以原始异常出现
         try:
             found = source_issues(context, context.selected_editable_objects)
         except Exception as error:
+            self._back_to_edit()
             return self.fail(error)
         if not found:
             return self.execute(context)
@@ -225,6 +305,19 @@ class QD_MESH_FRACTURE_OT_generate(ToolOperator, Operator):
             confirm_text=tr(CONTEXT, "Cut Anyway"),
             translate=False,
         )
+
+    def _back_to_edit(self):
+        """从编辑模式进来的回到编辑模式; 选择还在, 改了参数可以直接再点"""
+        if self.from_edit:
+            bpy.ops.object.mode_set(mode="EDIT")
+            self.from_edit = False
+
+    def cancel(self, _context):
+        """在问题提示框里取消时回到原来的模式
+
+        _context Blender 上下文, 不使用
+        """
+        self._back_to_edit()
 
     def draw(self, _context):
         """弹窗内容: 列出有问题的物体, 说明后果与建议
@@ -254,20 +347,28 @@ class QD_MESH_FRACTURE_OT_generate(ToolOperator, Operator):
         )
 
     def run(self, context):
-        """读取场景参数调用阶段 API, 成功后选中本次生成的碎块
+        """读取场景参数调用阶段 API, 成功后选中本次生成的碎块; 不切的部件与碎块重叠时告警
 
         context Blender 上下文
         返回 报告文字
         """
+        # 脚本直接调用 execute 时没有经过 invoke, 也可能在编辑模式里
+        self.from_edit = _leave_edit_mode() or self.from_edit
         data = SCHEMA.read(scene_settings(context, TOOL_ID))
-        result = generate_fragments(context, context.selected_editable_objects, data)
+        try:
+            result = generate_fragments(context, context.selected_editable_objects, data)
+        except Exception:
+            # 失败时回到用户原来的编辑模式, 选择也还在
+            self._back_to_edit()
+            raise
         restore_selection(context, result.shards, result.shards[0])
-        return tr_report(
+        message = tr_report(
             CONTEXT,
             "Created {count} shards in {seconds:.2f} s",
             count=len(result.shards),
             seconds=result.seconds,
         )
+        return _overlap_warning(self, message, result.overlaps)
 
 
 class QD_MESH_FRACTURE_OT_parts(ToolOperator, Operator):
@@ -297,25 +398,7 @@ class QD_MESH_FRACTURE_OT_parts(ToolOperator, Operator):
             count=len(result.shards),
             seconds=result.seconds,
         )
-        if not result.overlaps:
-            return message
-        # 重叠只告警不修复: 模拟里重叠的碰撞体会被猛地推开, 要让用户知道是哪几对
-        names = ", ".join(f"{a.name} / {b.name}" for a, b in result.overlaps[:OVERLAP_NAMES_SHOWN])
-        if len(result.overlaps) > OVERLAP_NAMES_SHOWN:
-            names += ", ..."
-        self.report(
-            {"WARNING"},
-            message
-            + " "
-            + tr_report(
-                CONTEXT,
-                "{count} pairs of shards overlap and may push each other apart in the "
-                "simulation: {names}",
-                count=len(result.overlaps),
-                names=names,
-            ),
-        )
-        return None
+        return _overlap_warning(self, message, result.overlaps)
 
 
 class QD_MESH_FRACTURE_OT_uv_islands(ToolOperator, Operator):
@@ -336,10 +419,7 @@ class QD_MESH_FRACTURE_OT_uv_islands(ToolOperator, Operator):
         context Blender 上下文
         返回 报告文字
         """
-        # 编辑模式里的面选择要回到物体模式才写进网格数据, 拆分也只能在物体模式进行
-        from_edit = context.mode == "EDIT_MESH"
-        if from_edit:
-            bpy.ops.object.mode_set(mode="OBJECT")
+        from_edit = _leave_edit_mode()
         data = SCHEMA.read(scene_settings(context, TOOL_ID))
         try:
             result = convert_uv_islands(context, context.selected_editable_objects, data)
@@ -433,11 +513,11 @@ class QD_MESH_FRACTURE_PT_main(ToolPanel, Panel):
         row.use_property_split = False
         row.prop(owner, "method", expand=True)
         method = owner.method
-        ready = _can_apply(context, method)
+        ready = _can_apply(context, owner)
         operator, icon = METHOD_BUTTONS[method]
         primary_button(layout, operator.bl_idname, icon, ready)
-        # 置灰时说明原因, 否则只看到一个灰按钮; 按 UV 岛拆分也接受编辑模式
-        if not ready and method == "UV_ISLANDS":
+        # 置灰时说明原因, 否则只看到一个灰按钮; 要读面选择的方式也接受编辑模式
+        if not ready and "EDIT_MESH" in _modes(owner):
             layout.label(
                 text="Select editable mesh objects in Object or Edit Mode",
                 text_ctxt=CONTEXT,

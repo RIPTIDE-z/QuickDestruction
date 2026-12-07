@@ -238,17 +238,21 @@ def _enclosed(inner, outer):
     return _inside(_tree(outer), Vector(inner.points[0]), step)
 
 
-def find_overlaps(parts, scratch):
+def find_overlaps(parts, scratch, subjects=None):
     """找出互相重叠的部件对, 不改动任何部件
 
     parts [(网格, 世界矩阵), ...] 部件网格在局部坐标
     scratch 暂存网格, 内容会被覆盖
+    subjects 只检查至少有一方在其中的部件对, 序号集合; 为 None 时检查全部部件对
     返回 [(序号, 序号), ...], 前一个序号较小, 按序号排序; 没有重叠时为空
     """
     bodies = [_body(mesh, matrix, scratch) for mesh, matrix in parts]
+    pairs = _candidates(bodies)
+    if subjects is not None:
+        pairs = [pair for pair in pairs if pair[0] in subjects or pair[1] in subjects]
     return [
         (first, second)
-        for first, second in _candidates(bodies)
+        for first, second in pairs
         if _crossing(bodies[first], bodies[second])
         or _enclosed(bodies[first], bodies[second])
         or _enclosed(bodies[second], bodies[first])

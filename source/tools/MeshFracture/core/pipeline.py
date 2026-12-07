@@ -1,4 +1,4 @@
-"""流程编排 - 逐源首次切割与递归细分, 统一命名和断面收尾, 失败时回收本次新建数据"""
+"""流程编排 - 逐源首次切割与递归细分, 放进不切的部件, 统一命名和断面收尾, 失败时回收本次新建数据"""
 
 from time import perf_counter
 
@@ -9,11 +9,10 @@ from ..constants import BATCH_PARENTS, SHARD_LIMIT
 from ..errors import MeshFractureError
 from ..settings import (
     bakes_booleans,
+    cuts_selected,
     finishes_interior,
     first_cut_seed_limit,
-    hollows_source,
     recursion_rounds,
-    uses_interior,
 )
 from . import (
     boolean,
@@ -22,10 +21,12 @@ from . import (
     interior,
     intersect,
     materials,
+    operand,
+    point_colors,
     recursion,
     sampling,
     shard_objects,
-    shell,
+    uncut,
 )
 from .isolation import Isolation
 from .naming import NamingPlan
@@ -47,14 +48,8 @@ def _check_sources(context, sources, settings):
     if context.mode != "OBJECT" or not sources:
         raise MeshFractureError("Select editable mesh objects in Object Mode")
     index = settings.material_index
+    # 切割只读源网格 (求交用的是它的临时副本), 链接库里的网格也能切
     for obj in sources:
-        if obj.data.library is not None and uses_interior(settings):
-            # 标记断面时要临时改写源网格的面隐藏标记, 链接库里的网格不可写
-            raise MeshFractureError(
-                'Mesh data of "{name}" is linked from a library; '
-                "turn off Sharp Edges and Interior VGroup to cut it",
-                name=obj.name,
-            )
         if not obj.data.polygons:
             raise MeshFractureError('Mesh "{name}" has no faces', name=obj.name)
         # 材质槽编号 0 总是合法, 其余要么是已有的槽, 要么是最后一个槽之后那个自动新建的断面材质槽
@@ -116,25 +111,34 @@ def _prepare(context, job, settings, rng, depsgraph):
     """一个被切物体的准备: 求值快照, 取种子, 建胞体并挂上求交修改器; 还没有求值任何布尔
 
     context Blender 上下文
-    job (物体, 批次, 种子上限)
+    job (物体, 批次, 种子上限, 操作数)
     settings 参数值
     rng 局部随机流
     depsgraph 求值用的依赖图
-    返回 (快照, 胞体列表, 修改器列表, 布尔操作数)
+    返回 (快照, 胞体列表, 修改器列表)
     """
-    obj, batch, limit = job
+    obj, batch, limit, target = job
+    region = None
     # 求值快照每次切割只取一次, 胞体构造与布尔求交共用
-    snapshot = boolean.inspect_source(obj, depsgraph)
-    points = sampling.seed_points(context, obj, settings, limit, rng, depsgraph)
+    if target is obj:
+        # 递归的父碎块, 或者保留布尔修改器时的源物体: 求值后量取
+        snapshot = boolean.inspect_source(obj, depsgraph)
+    else:
+        # 首次切割的临时操作数还不在依赖图里, 直接量它的网格; 报错时显示源物体名
+        snapshot = boolean.inspect_mesh(obj.name, target.data, target.matrix_world)
+        if cuts_selected(settings):
+            # 只切选中部件时种子只取要切的范围里的, 一个也没有时用要切部件自己的顶点
+            matrix = target.matrix_world
+            fallback = [matrix @ vertex.co for vertex in target.data.vertices]
+            region = sampling.Region(
+                snapshot.minimum, snapshot.maximum, snapshot.tolerance, fallback
+            )
+    points = sampling.seed_points(context, obj, settings, limit, rng, depsgraph, region)
     # 种子点数就已超限时, 在耗时的布尔求交之前报错
     check_limit(len(points))
     cells = cell_objects.build_cells(context, obj, snapshot, points, settings, batch, rng)
-    # 关闭填充时, 首次切割的源物体里嵌套的内层曲面要翻成空腔; 递归的父块是上一次切割的产物, 已经带着空腔
-    operand = obj
-    if batch.first and hollows_source(settings):
-        operand = shell.hollow_operand(context, obj, depsgraph, batch)
-    modifiers = intersect.attach(obj, snapshot, cells, settings, batch, operand)
-    return snapshot, cells, modifiers, operand
+    modifiers = intersect.attach(target, snapshot, cells, settings)
+    return snapshot, cells, modifiers
 
 
 def _cut_jobs(context, jobs, settings, rng):
@@ -142,49 +146,40 @@ def _cut_jobs(context, jobs, settings, rng):
 
     先逐个准备并挂上修改器, 再统一刷新一次视图层
     这一批的布尔在这一次里并行求值, 最后逐个取回结果
-    随机流按物体顺序消费, 与逐个切割时完全相同; 显示方式与面隐藏状态无论成败都还原
+    随机流按物体顺序消费, 与逐个切割时完全相同; 显示方式无论成败都还原
     context Blender 上下文
-    jobs [(物体, 批次, 种子上限), ...]
+    jobs [(物体, 批次, 种子上限, 操作数), ...]; 操作数是首次切割的临时副本, 或者就是物体本身
     settings 参数值
     rng 局部随机流
     返回 每个物体按路径编号的碎块列表, 顺序与 jobs 一致
     """
-    saved = []
-    for obj, batch, _limit in jobs:
-        # 只有首次切割且需要标记断面时才会清掉源网格的面隐藏标记, 其余情况不写源网格
-        hidden = None
-        if batch.first and uses_interior(settings):
-            hidden = [face.hide for face in obj.data.polygons]
-        saved.append((obj, obj.display_type, hidden))
+    saved = [(obj, obj.display_type) for obj, _batch, _limit, _target in jobs]
     try:
         if settings.use_debug_redraw:
-            for obj, _display, _hidden in saved:
+            for obj, _display in saved:
                 # 线框显示方便观察切割进度, 结果不受影响
                 obj.display_type = "WIRE"
         depsgraph = context.evaluated_depsgraph_get()
         prepared = [_prepare(context, job, settings, rng, depsgraph) for job in jobs]
-        # 修改器与隐藏标记都要先刷新视图层, 依赖图里才会包含它们; 取依赖图要放在刷新之后
+        # 修改器与临时操作数都要先刷新视图层, 依赖图里才会包含它们; 取依赖图要放在刷新之后
         context.view_layer.update()
         depsgraph = context.evaluated_depsgraph_get()
         outcomes = []
-        for (obj, batch, _limit), (snapshot, cells, modifiers, operand) in zip(
+        for (obj, batch, _limit, target), (snapshot, cells, modifiers) in zip(
             jobs, prepared, strict=True
         ):
             cells = intersect.collect(snapshot, cells, modifiers, settings, batch, depsgraph)
             # 布尔结果已经取回, 修改器也已移除, 临时操作数不再被引用
-            shell.release_operand(batch.naming.tracker, obj, operand)
+            operand.release_operand(batch.naming.tracker, obj, target)
             if settings.use_recenter:
                 shard_objects.recenter(cells)
             batch.number(cells)
             outcomes.append(cells)
         return outcomes
     finally:
-        # 无论成败都还原显示方式与面隐藏标记: 源物体不应留下任何改动
-        for obj, display, hidden in saved:
+        # 无论成败都还原显示方式: 源物体不应留下任何改动
+        for obj, display in saved:
             obj.display_type = display
-            if hidden is not None:
-                obj.data.polygons.foreach_set("hide", hidden)
-                obj.data.update()
 
 
 def _finish(cells, settings, naming):
@@ -195,8 +190,10 @@ def _finish(cells, settings, naming):
     naming NamingPlan
     """
     objects = cells + naming.parents
-    # 只有烘焙了布尔结果才有网格可合并; 保留修改器时网格还是胞体
+    # 只有烘焙了布尔结果才有网格可整理; 保留修改器时网格还是胞体
     if objects and bakes_booleans(settings):
+        # 点域颜色要靠来源面序号区分内外, 先于合并共面面换算回来, 合并时序号被删除
+        point_colors.restore(objects)
         cleanup.dissolve_final_shards(objects)
     naming.apply_names(objects)
     if objects and finishes_interior(settings):
@@ -217,7 +214,8 @@ def _subdivide(context, group, cells, naming, settings, rng, state):
     """
     tracker, isolation = state
     with isolation.around([parent for parent, _limit in group], naming):
-        jobs = [(parent, naming.next_batch(parent), limit) for parent, limit in group]
+        # 递归直接与父块求交: 父块的隐藏面就是上一次的断面, 来源面序号也随父块传下去
+        jobs = [(parent, naming.next_batch(parent), limit, parent) for parent, limit in group]
         for (parent, _limit), children in zip(
             group, _cut_jobs(context, jobs, settings, rng), strict=True
         ):
@@ -235,7 +233,7 @@ def _subdivide(context, group, cells, naming, settings, rng, state):
 
 
 def main_object(context, collection, obj, settings, rng, state, done):
-    """对单个源物体做首次切割并按需递归, 最后统一收尾
+    """对单个源物体做首次切割并按需递归, 放进不切的部件, 最后统一收尾
 
     碎块总数上限先约束首次切割的种子数, 每轮递归再按剩余预算规划
     每轮开始前先按上界估算这一轮之后的总数, 必然超过硬上限时不再动手
@@ -246,12 +244,17 @@ def main_object(context, collection, obj, settings, rng, state, done):
     rng 局部随机流
     state 本次生成的回收账本与依赖图隔离
     done 之前的源已经生成的碎块数
-    返回 (最终碎块, 资产根集合)
+    返回 (最终碎块, 资产根集合, 互相重叠的碎块对)
     """
     tracker = state[0]
     naming = NamingPlan(obj, collection, settings, tracker)
-    first_job = (obj, naming.first_batch(), first_cut_seed_limit(settings))
+    batch = naming.first_batch()
+    # 求交用源物体的临时副本; 只切选中部件时一并分出不切的部件
+    first = operand.first_operand(context, obj, context.evaluated_depsgraph_get(), batch, settings)
+    first_job = (obj, batch, first_cut_seed_limit(settings), first.obj)
     (cells,) = _cut_jobs(context, [first_job], settings, rng)
+    # 首次切割的碎块序号是 1 到它的块数, 不切的部件接在后面编号
+    first_count = len(cells)
     check_limit(done + len(cells))
     maximum = settings.recursion_clamp
     cursor = context.scene.cursor.location
@@ -274,10 +277,16 @@ def main_object(context, collection, obj, settings, rng, state, done):
             check_limit(done + len(cells))
         # 每轮结束统一批量删除被替换的数据
         tracker.flush()
-    # 首次切割丢弃的空胞体, 以及提前结束的轮次留下的待删数据
+    # 不切的部件在递归之后才放进来, 递归不会再切它们
+    added, overlaps = uncut.place(
+        first.loose, first.matrix, cells, naming, settings, first_count + 1
+    )
+    cells.extend(added)
+    check_limit(done + len(cells))
+    # 首次切割丢弃的空胞体, 并入后的部件网格, 以及提前结束的轮次留下的待删数据
     tracker.flush()
     _finish(cells, settings, naming)
-    return cells, naming.root
+    return cells, naming.root, overlaps
 
 
 def run(context, sources, settings, rng):
@@ -287,7 +296,7 @@ def run(context, sources, settings, rng):
     sources 源物体序列, 非网格物体被忽略
     settings 参数值
     rng 局部随机流
-    返回 (碎块, 源到碎块的映射, 源到资产根集合的映射, 耗时)
+    返回 (碎块, 源到碎块的映射, 源到资产根集合的映射, 耗时, 互相重叠的碎块对)
     """
     # 固定多源处理顺序, 选择顺序不会改变随机流的分配
     sources = sorted((obj for obj in sources if obj.type == "MESH"), key=lambda obj: obj.name_full)
@@ -304,20 +313,24 @@ def run(context, sources, settings, rng):
         cells = []
         source_to_shards = {}
         source_to_asset = {}
+        overlaps = []
         for index, obj in enumerate(sources):
-            created, root = main_object(context, collection, obj, settings, rng, state, len(cells))
+            created, root, found = main_object(
+                context, collection, obj, settings, rng, state, len(cells)
+            )
             # 一个源没有产出任何碎块说明参数或网格有问题, 整次生成失败并回滚
             if not created:
                 raise MeshFractureError('No valid shards were produced for "{name}"', name=obj.name)
             cells.extend(created)
             source_to_shards[obj] = tuple(created)
             source_to_asset[obj] = root
+            overlaps.extend(found)
             context.window_manager.progress_update(index + 1)
         seconds = perf_counter() - started
         # 清理也属于成功路径 - 失败时仍需回收已经生成的数据
         isolation.release()
         context.window_manager.progress_end()
-        return cells, source_to_shards, source_to_asset, seconds
+        return cells, source_to_shards, source_to_asset, seconds, tuple(overlaps)
     except Exception:
         # 回收已经生成的数据, 解除隔离, 结束进度条
         run_all((tracker.rollback, isolation.release, context.window_manager.progress_end))

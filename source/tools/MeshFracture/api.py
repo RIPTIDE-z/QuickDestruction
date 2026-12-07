@@ -35,7 +35,8 @@ class MeshFractureResult:
     # 按 UV 岛拆分时被拆开的连通块数与连通块总数, 让用户看到选择实际拆了多少; 其他方式为 0
     split_parts: int = 0
     total_parts: int = 0
-    # 互相重叠的碎块对 [(碎块, 碎块), ...]; 只有部件转碎块会填写, 只检测不修复, 用于提示用户
+    # 互相重叠的碎块对 [(碎块, 碎块), ...]; 部件转碎块, 以及只切选中部件时的不切部件会填写,
+    # 只检测不修复, 用于提示用户
     overlaps: tuple = ()
 
 
@@ -62,11 +63,12 @@ def generate_fragments(context, sources, config, *, rng=None):
 
     config 可以只给一部分字段, 缺失字段取规格默认值, 未知字段直接拒绝
     输出集合由 collection_name 决定: 空名用当前集合, 否则按名查找或新建
+    use_cut_selected 开启时只切编辑模式里含选中面的部件, 其余部件按 cut_unsplit 原样成为碎块
     context Blender 上下文, 物体模式
     sources 源物体序列, 非网格物体被忽略, 网格按名称排序处理
     config 参数字典
     rng 局部随机流; 为 None 时按 random_seed 建立
-    返回 MeshFractureResult
+    返回 MeshFractureResult; overlaps 是不切的部件与别的碎块互相重叠的碎块对
     """
     settings = SCHEMA.resolve(config)
     if rng is None:
@@ -74,13 +76,17 @@ def generate_fragments(context, sources, config, *, rng=None):
     # 固定输入快照: 后续 Blender 算子改变选择时不会改变阶段输入
     sources = tuple(sources)
     with preserve_selection(context):
-        shards, by_source, by_asset, seconds = run(context, sources, settings, rng)
+        shards, by_source, by_asset, seconds, overlaps = run(context, sources, settings, rng)
     # 全部成功后才隐藏: 失败时源物体保持原样; 放在恢复选择之后, 隐藏的物体不会被重新选中
     if settings.hide_source:
         hide_sources(context, by_source)
     # 映射包成只读视图, 调用方不能改动结果
     return MeshFractureResult(
-        tuple(shards), MappingProxyType(by_source), MappingProxyType(by_asset), seconds
+        tuple(shards),
+        MappingProxyType(by_source),
+        MappingProxyType(by_asset),
+        seconds,
+        overlaps=overlaps,
     )
 
 

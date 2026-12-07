@@ -1,5 +1,6 @@
 """种子采样 - 从顶点, 粒子系统与注解层收集世界空间种子点, 按上限随机截取, 并给种子加扰动"""
 
+from dataclasses import dataclass
 from math import cos, sin, sqrt, tau
 
 from mathutils import Vector
@@ -129,18 +130,48 @@ def sample_points(context, obj, settings, depsgraph=None):
     return points
 
 
-def seed_points(context, obj, settings, limit, rng, depsgraph=None):
+@dataclass(frozen=True)
+class Region:
+    """只切选中部件时种子所在的范围: 只取落在包围盒里的候选点"""
+
+    # 世界空间包围盒的最小角点与最大角点
+    minimum: tuple
+    maximum: tuple
+    # 判断落在包围盒里时放宽的距离, 让恰好在边界上的顶点也算在里面
+    tolerance: float
+    # 包围盒里一个候选点也没有时改用的点, 即要切部件自己的世界顶点
+    fallback: list
+
+    def contains(self, point):
+        """点是否落在放宽后的包围盒里
+
+        point 世界坐标的点
+        返回 落在里面为真
+        """
+        return all(
+            self.minimum[axis] - self.tolerance
+            <= point[axis]
+            <= self.maximum[axis] + self.tolerance
+            for axis in range(3)
+        )
+
+
+def seed_points(context, obj, settings, limit, rng, depsgraph=None, region=None):
     """采样种子点: 取候选点, 超过 limit 时随机截断, 精确去重并检查有限性
 
+    给了 region 时先去掉范围外的候选点: 范围外的种子只会切出空交集, 还会占用种子上限
     context Blender 上下文
     obj 源物体
     settings 参数值
     limit 种子数上限, 0 表示全部保留
     rng 局部随机流
     depsgraph 求值用的依赖图, 可以为 None
+    region Region, 为 None 时不限范围
     返回 世界坐标的点列表
     """
     points = sample_points(context, obj, settings, depsgraph)
+    if region is not None:
+        points = [point for point in points if region.contains(point)] or list(region.fallback)
     if limit and limit < len(points):
         # 先打乱再截断, 得到随机子集而不是前 N 个
         rng.shuffle(points)

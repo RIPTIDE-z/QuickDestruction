@@ -6,19 +6,19 @@
 import bmesh
 
 from ....common.blender_context import mesh_edit
+from ..constants import SOURCE_FACE_ATTRIBUTE
+
+# 合并共面面的角度上限, 弧度; 两侧面的夹角小于它才合并
+COPLANAR_ANGLE = 0.001
 
 
-def dissolve_coplanar(bm, *, with_edges=False):
-    """合并近似共面的小面; 胞体阶段只按顶点判断, 最终碎块还要按边判断
+def dissolve_coplanar(bm):
+    """胞体阶段合并近似共面的小面, 只按顶点判断; 胞体是新建的凸包, 没有需要保留的拓扑
 
     bm 要整理的 BMesh
-    with_edges 为真时同时按边判断
     """
     bm.normal_update()
-    options = {"verts": list(bm.verts), "angle_limit": 0.001}
-    if with_edges:
-        options["edges"] = list(bm.edges)
-    bmesh.ops.dissolve_limit(bm, **options)
+    bmesh.ops.dissolve_limit(bm, verts=list(bm.verts), angle_limit=COPLANAR_ANGLE)
 
 
 def _flatten_faces(bm, tolerance):
@@ -118,13 +118,46 @@ def weld_intersection(mesh, weld_dist):
     return parts
 
 
-def dissolve_final_shards(cells):
-    """对最终碎块合并近共面面, 只在全部切割结束后调用一次
+def _merge_targets(bm, layer):
+    """可以合并的边与可以溶解的顶点
 
+    来源面序号 0 是断面, 正数是源网格的面下标加一
+    边: 两侧是同一个源面被切开的两部分, 或者两侧都是断面; 两侧来自不同源面的边是源网格原有的边,
+    它们分隔着 UV 岛, 材质与布线, 一律保留
+    顶点: 连着断面的顶点是切割产生的, 可以溶解; 源网格原有的顶点不连断面, 保留它们的 UV 与顶点色
+    bm 碎块的 BMesh
+    layer 来源面序号的面层
+    返回 (边列表, 顶点列表)
+    """
+    edges = []
+    for edge in bm.edges:
+        faces = edge.link_faces
+        if len(faces) == 2 and faces[0][layer] == faces[1][layer]:
+            edges.append(edge)
+    verts = [vert for vert in bm.verts if any(face[layer] == 0 for face in vert.link_faces)]
+    return edges, verts
+
+
+def dissolve_final_shards(cells):
+    """对最终碎块合并近共面面, 只合并切割产生的边, 只在全部切割结束后调用一次
+
+    切割会把源网格的面切成几块, 递归与三角化还会再切碎; 这里把它们合回去, 断面也合成大面
+    源网格原有的边与顶点保持不变, 所以平面上的 UV 接缝, 材质分界与顶点色都不受影响
+    合并后删除来源面序号; 应用布尔结果时每块都带着它, 没有的碎块分不清哪些边是原有的, 所以不处理
     cells 最终碎块物体
     """
     for cell in cells:
-        with mesh_edit(cell.data) as bm:
-            dissolve_coplanar(bm, with_edges=True)
-            bm.to_mesh(cell.data)
-        cell.data.update()
+        mesh = cell.data
+        if mesh.attributes.get(SOURCE_FACE_ATTRIBUTE) is None:
+            continue
+        with mesh_edit(mesh) as bm:
+            bm.normal_update()
+            layer = bm.faces.layers.int[SOURCE_FACE_ATTRIBUTE]
+            edges, verts = _merge_targets(bm, layer)
+            # 断面与外表面材质不同, 按材质分界再保护一层
+            bmesh.ops.dissolve_limit(
+                bm, angle_limit=COPLANAR_ANGLE, verts=verts, edges=edges, delimit={"MATERIAL"}
+            )
+            bm.faces.layers.int.remove(layer)
+            bm.to_mesh(mesh)
+        mesh.update()

@@ -6,7 +6,7 @@
 
 import bpy
 
-from ..settings import bakes_booleans, finishes_interior, splits_islands, uses_interior
+from ..settings import bakes_booleans, finishes_interior, splits_islands
 from . import boolean, cleanup, islands, shard_objects
 
 
@@ -52,24 +52,18 @@ def _bake_intersection(cell, modifier, sources, depsgraph, tracker):
     return mesh
 
 
-def attach(obj, snapshot, cells, settings, batch, operand=None):
-    """给每个胞体挂上与被切物体求交的修改器; 还需要刷新视图层才会求值
+def attach(operand, snapshot, cells, settings):
+    """给每个胞体挂上与操作数求交的修改器; 还需要刷新视图层才会求值
 
-    obj 被切的物体
+    首次切割的操作数是已清掉面隐藏标记的临时副本, 递归时是父碎块, 它的隐藏面正是上一次的断面
+    operand 求交的操作数物体
     snapshot BooleanSource
     cells 胞体物体列表
     settings 参数值
-    batch ShardBatch
-    operand 求交的操作数物体, 为 None 时就是被切物体本身; 面隐藏标记总是清在被切物体上
     返回 修改器列表, 与 cells 同序
     """
-    if uses_interior(settings) and batch.first:
-        # 首次切割先清掉源物体原有的面隐藏标记, 内部断面判定要从干净的起点开始
-        obj.data.polygons.foreach_set("hide", [False] * len(obj.data.polygons))
-        obj.data.update()
     hide_faces = finishes_interior(settings)
-    target = obj if operand is None else operand
-    return [_add_intersection(cell, target, snapshot, hide_faces) for cell in cells]
+    return [_add_intersection(cell, operand, snapshot, hide_faces) for cell in cells]
 
 
 def collect(snapshot, cells, modifiers, settings, batch, depsgraph):

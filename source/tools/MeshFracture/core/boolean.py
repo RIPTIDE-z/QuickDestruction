@@ -171,29 +171,40 @@ def bounds_diagonal(minimum, maximum):
     return Vector(tuple(maximum[i] - minimum[i] for i in range(3))).length
 
 
-def inspect_source(obj, depsgraph):
-    """求值一次源物体, 量出本次切割共用的包围盒, 尺度, 容差与求解策略
+def inspect_mesh(name, mesh, matrix):
+    """量出一块网格作为求交对象时共用的包围盒, 尺度, 容差与求解策略
 
-    obj 源物体
-    depsgraph 求值用的依赖图
-    返回 BooleanSource; 源没有面或含非有限坐标时抛 MeshFractureError
+    name 报错时显示的物体名
+    mesh 网格数据, 局部坐标, 不改动
+    matrix 网格的世界矩阵
+    返回 BooleanSource; 没有面或含非有限坐标时抛 MeshFractureError
     """
-    with evaluated_mesh(obj, depsgraph) as (evaluated, mesh):
-        # 没有面的网格无法求交
-        if mesh is None or not mesh.vertices or not mesh.polygons:
-            raise MeshFractureError('Mesh "{name}" has no faces', name=obj.name)
-        vertices = tuple(evaluated.matrix_world @ vertex.co for vertex in mesh.vertices)
-        require_finite((vertices,), MeshFractureError, NON_FINITE_MESSAGE)
-        minimum = tuple(min(point[i] for point in vertices) for i in range(3))
-        maximum = tuple(max(point[i] for point in vertices) for i in range(3))
-        # 开边, 多面共边与仅顶点相接的非流形输入都采用容错求解; 这不是自相交检测
-        with mesh_edit(mesh) as bm:
-            needs_tolerance = is_not_closed(bm)
+    # 没有面的网格无法求交
+    if mesh is None or not mesh.vertices or not mesh.polygons:
+        raise MeshFractureError('Mesh "{name}" has no faces', name=name)
+    vertices = tuple(matrix @ vertex.co for vertex in mesh.vertices)
+    require_finite((vertices,), MeshFractureError, NON_FINITE_MESSAGE)
+    minimum = tuple(min(point[i] for point in vertices) for i in range(3))
+    maximum = tuple(max(point[i] for point in vertices) for i in range(3))
+    # 开边, 多面共边与仅顶点相接的非流形输入都采用容错求解; 这不是自相交检测
+    with mesh_edit(mesh) as bm:
+        needs_tolerance = is_not_closed(bm)
     diagonal = bounds_diagonal(minimum, maximum)
     magnitude = max(abs(value) for point in (minimum, maximum) for value in point)
     # 相对尺度容差, 加上世界坐标 float32 精度余量
     tolerance = max(diagonal * 1e-5, magnitude * 2**-21, 1e-9)
-    return BooleanSource(obj.name, minimum, maximum, diagonal, tolerance, needs_tolerance)
+    return BooleanSource(name, minimum, maximum, diagonal, tolerance, needs_tolerance)
+
+
+def inspect_source(obj, depsgraph):
+    """求值一次被切物体, 量出本次切割共用的包围盒, 尺度, 容差与求解策略
+
+    obj 被切物体: 源物体或递归时的父碎块
+    depsgraph 求值用的依赖图
+    返回 BooleanSource; 没有面或含非有限坐标时抛 MeshFractureError
+    """
+    with evaluated_mesh(obj, depsgraph) as (evaluated, mesh):
+        return inspect_mesh(obj.name, mesh, evaluated.matrix_world)
 
 
 def configure_intersection(modifier, source):

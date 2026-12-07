@@ -58,7 +58,6 @@
     "MeshFracture": "网格破碎",
     "Generate Fragments": "生成碎块",
     "More than {limit} shards would be generated; lower First Cut Seeds, Sub-Cut Pieces or Rounds": "将生成超过 {limit} 个碎块；请降低首次切割种子数、每块切割上限或细分轮数",
-    "Mesh data of \"{name}\" is linked from a library; turn off Sharp Edges and Interior VGroup to cut it": "物体“{name}”的网格数据链接自外部库；关闭“锐边”与“断面顶点组”后才能切割",
     "Cell Shape": "胞体形状",
     "Output": "输出",
     "Source Mesh Problems": "源网格存在问题",
@@ -99,7 +98,11 @@
     "Strip UV Scale": "侧壁条带 UV 缩放",
     "Mesh \"{name}\" has no UV map": "网格“{name}”没有 UV 贴图",
     "Mesh \"{name}\" has no UV map named \"{uv}\"": "网格“{name}”没有名为“{uv}”的 UV 贴图",
-    "Mesh \"{name}\" has only one UV island; mark the cracks as UV seams first": "网格“{name}”只有一个 UV 岛；请先把裂纹标为 UV 缝合边并展开"
+    "Mesh \"{name}\" has only one UV island; mark the cracks as UV seams first": "网格“{name}”只有一个 UV 岛；请先把裂纹标为 UV 缝合边并展开",
+    "Cut Selected Parts": "仅切选中的部件",
+    "Uncut Parts": "不切的部件",
+    "Selected Parts": "选中部件",
+    "No faces of \"{name}\" are selected; select the parts to cut in Edit Mode, or turn off Cut Selected Parts": "“{name}”没有选中的面；请在编辑模式里选中要切的部件，或者关闭“仅切选中的部件”"
   },
   "tooltips": {
     "Only for Split by UV Islands: UV length per meter for the side walls, each unwrapped as its own long strip along the crack.": "只用于“按 UV 岛拆分”：侧壁每米对应的 UV 长度；每段侧壁沿裂缝展开成一条独立的长条。",
@@ -150,10 +153,15 @@
     "Minimum digits of each index in the shard names, zero padded.": "碎块名中每段序号的最小位数，补零。",
     "Create a DebugPoints object for every cut showing its seeds after jitter. It is not a shard.": "每次切割都创建一个 DebugPoints 物体，显示扰动后的种子。它不是碎块。",
     "Redraw after every cell and show the cut object as wireframe. Much slower; no effect in background mode.": "每生成一个胞体就重绘，并把被切物体显示为线框。会慢很多；后台模式下无效。",
-    "Keep the Boolean modifiers on the convex cells instead of applying them. Skips recursion, island splitting, face merging and interior finishing.": "在凸胞体上保留布尔修改器而不应用。跳过递归、孤岛拆分、面合并和断面收尾。",
+    "Keep the Boolean modifiers on the convex cells instead of applying them. Skips recursion, island splitting, face merging, interior finishing and Cut Selected Parts.": "在凸胞体上保留布尔修改器而不应用。跳过递归、孤岛拆分、面合并、断面收尾和“仅切选中的部件”。",
     "Generate fragments from selected editable meshes; source objects are kept and, by default, hidden": "从选中的可编辑网格生成碎块；源物体会保留，默认隐藏",
     "Cut selected meshes into fragments with a Voronoi pattern": "按 Voronoi 图案把选中的网格切成碎块",
     "Give the duplicated asset of the active object its own identity; its physics and simulation results are cleared and must be applied again": "为活动物体所在的副本资产生成独立身份；它的物理与模拟结果会被清除，需要重新应用",
-    "Hide each source object in the viewport and in renders once its shards are created. The source is kept and can be shown again.": "碎块生成后在视口与渲染中隐藏源物体。源物体仍然保留，可以重新显示。"
+    "Hide each source object in the viewport and in renders once its shards are created. The source is kept and can be shown again.": "碎块生成后在视口与渲染中隐藏源物体。源物体仍然保留，可以重新显示。",
+    "Cut only the connected parts that have selected faces; select them in Edit Mode, for example by pointing at a part and pressing L. Parts nested inside a selected part, or around it, are cut with it.": "只切含有选中面的连通部件；在编辑模式里选中它们，例如把鼠标指向部件按 L。嵌套在选中部件里面或外面的封闭部件（例如空心壳的另一层）会一起切。",
+    "Only for Cut Selected Parts: what happens to parts that are not cut, such as decorations or a stand. They keep their geometry and are not cut again by recursion.": "只用于“仅切选中的部件”：不切的部件（例如装饰件、底座）怎样处理。它们保持原有几何，递归也不会再切它们。",
+    "Each part that is not cut joins the shard nearest to it.": "每个不切的部件并入离它最近的碎块。",
+    "Each part that is not cut becomes a shard of its own.": "每个不切的部件单独成为一块碎块。",
+    "All parts that are not cut form one shard together.": "全部不切的部件合成一块碎块。"
   }
 }

@@ -223,6 +223,45 @@ PROPERTY_SPECS = {
             "default": True,
         },
     ),
+    # 是否只切含选中面的部件
+    "use_cut_selected": (
+        "BoolProperty",
+        {
+            "name": "Cut Selected Parts",
+            "description": "Cut only the connected parts that have selected faces; select them "
+            "in Edit Mode, for example by pointing at a part and pressing L. Parts nested inside "
+            "a selected part, or around it, are cut with it.",
+            "default": False,
+        },
+    ),
+    # 只切选中部件时不切的部件怎样处理
+    "cut_unsplit": (
+        "EnumProperty",
+        {
+            "name": "Uncut Parts",
+            "items": (
+                (
+                    "ATTACH",
+                    "Attach",
+                    "Each part that is not cut joins the shard nearest to it.",
+                ),
+                (
+                    "SEPARATE",
+                    "Separate",
+                    "Each part that is not cut becomes a shard of its own.",
+                ),
+                (
+                    "TOGETHER",
+                    "Together",
+                    "All parts that are not cut form one shard together.",
+                ),
+            ),
+            "default": "ATTACH",
+            "description": "Only for Cut Selected Parts: what happens to parts that are not "
+            "cut, such as decorations or a stand. They keep their geometry and are not cut "
+            "again by recursion.",
+        },
+    ),
     # 是否把胞体的面设为平滑着色
     "use_smooth_faces": (
         "BoolProperty",
@@ -439,7 +478,8 @@ PROPERTY_SPECS = {
         {
             "name": "Keep Boolean Modifier",
             "description": "Keep the Boolean modifiers on the convex cells instead of applying "
-            "them. Skips recursion, island splitting, face merging and interior finishing.",
+            "them. Skips recursion, island splitting, face merging, interior finishing and "
+            "Cut Selected Parts.",
             "default": False,
         },
     ),
@@ -472,6 +512,16 @@ def hollows_source(values):
     返回 当作空腔为真
     """
     return bakes_booleans(values) and not values.use_fill
+
+
+def cuts_selected(values):
+    """是否只切含选中面的部件: 只在应用了布尔结果时才处理
+
+    保留布尔修改器时修改器引用的是源物体本身, 没有地方放只含选中部件的临时操作数, 所以不处理
+    values 参数值或参数组
+    返回 只切选中部件为真
+    """
+    return bakes_booleans(values) and values.use_cut_selected
 
 
 def uses_interior(values):
@@ -528,6 +578,8 @@ ACTIVE_WHEN = {
     "use_interior_vgroup": bakes_booleans,
     "use_island_split": bakes_booleans,
     "use_fill": bakes_booleans,
+    "use_cut_selected": bakes_booleans,
+    "cut_unsplit": cuts_selected,
     "sub_cut_pieces": _recursing,
     "recursion_chance": _recursing,
     "recursion_chance_select": _recursing,
