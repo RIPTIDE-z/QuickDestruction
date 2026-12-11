@@ -5,6 +5,7 @@ from typing import ClassVar
 from bpy.types import Operator, Panel
 
 from ...common import asset
+from ...common.blender_context import select_only
 from ...common.status import CURRENT, physics_status
 from ...common.translate import tr, tr_report
 from ...framework.contract import scene_settings
@@ -20,8 +21,17 @@ from ...framework.ui import (
     parameter_panels,
     picked_objects,
     primary_button,
+    selected_assets,
 )
-from .api import apply_physics, remove_physics, reset_rest
+from .api import (
+    apply_physics,
+    clear_pinned,
+    pin_shards,
+    pinned_shards,
+    remove_physics,
+    reset_rest,
+    unpin_shards,
+)
 from .constants import CONTEXT, TOOL_ID
 from .errors import PhysicsError
 from .settings import ACTIVE_WHEN, SCHEMA, material_edited
@@ -184,6 +194,92 @@ class QD_PHYSICS_OT_reset_rest(ToolOperator, Operator):
         return tr_report(CONTEXT, "Rest pose updated for {count} shards", count=count)
 
 
+class QD_PHYSICS_OT_pin(ToolOperator, Operator):
+    """把选中的碎块设为手动固定, 模拟时始终不动"""
+
+    bl_idname = "qd_physics.pin"
+    bl_label = "Pin Selected"
+    bl_description = (
+        "Fix the selected shards in place so they never move during simulation while still "
+        "colliding with other shards"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """固定选中的碎块并报告块数
+
+        context Blender 上下文
+        返回 报告文字
+        """
+        count = pin_shards(picked_objects(context))
+        return tr_report(CONTEXT, "Pinned {count} shards", count=count)
+
+
+class QD_PHYSICS_OT_unpin(ToolOperator, Operator):
+    """取消选中碎块的手动固定状态"""
+
+    bl_idname = "qd_physics.unpin"
+    bl_label = "Unpin Selected"
+    bl_description = "Let the selected shards follow the asset's Before Impact behavior again"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """取消选中碎块的固定并报告块数
+
+        context Blender 上下文
+        返回 报告文字
+        """
+        count = unpin_shards(picked_objects(context))
+        if not count:
+            return tr_report(CONTEXT, "None of the selected shards are pinned")
+        return tr_report(CONTEXT, "Unpinned {count} shards", count=count)
+
+
+class QD_PHYSICS_OT_select_pinned(ToolOperator, Operator):
+    """选中当前资产里全部已手动固定的碎块"""
+
+    bl_idname = "qd_physics.select_pinned"
+    bl_label = "Select Pinned"
+    bl_description = "Select all manually pinned shards of the selected assets"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """选中已固定碎块; 没有时不改动选择
+
+        context Blender 上下文
+        返回 报告文字
+        """
+        found = pinned_shards(asset.resolve(picked_objects(context)))
+        if not found:
+            return tr_report(CONTEXT, "No shards are pinned")
+        select_only(context, found, found[0])
+        return tr_report(CONTEXT, "Selected {count} pinned shards", count=len(found))
+
+
+class QD_PHYSICS_OT_clear_pinned(ToolOperator, Operator):
+    """清除当前资产里全部碎块的手动固定状态"""
+
+    bl_idname = "qd_physics.clear_pinned"
+    bl_label = "Clear Pinned"
+    bl_description = "Unpin every manually pinned shard of the selected assets"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """清除固定标记并报告块数
+
+        context Blender 上下文
+        返回 报告文字
+        """
+        count = clear_pinned(asset.resolve(picked_objects(context)))
+        if not count:
+            return tr_report(CONTEXT, "No shards are pinned")
+        return tr_report(CONTEXT, "Cleared {count} pinned shards", count=count)
+
+
 def _differs(owner, root):
     """面板上的设置与资产已应用的设置是否不同; 没有应用过时不算不同
 
@@ -309,5 +405,52 @@ class QD_PHYSICS_PT_main(ToolPanel, Panel):
         row.operator(QD_PHYSICS_OT_reset_rest.bl_idname, icon="ARMATURE_DATA")
 
 
+def _pinned_count(roots):
+    """统计一组资产里已手动固定的碎块数; 资产路径异常时返回 0, 不让绘制期抛异常
+
+    roots 资产根集合列表
+    返回 已固定碎块数
+    """
+    try:
+        return len(pinned_shards(roots))
+    except asset.AssetError:
+        return 0
+
+
+class QD_PHYSICS_PT_pinned(ToolPanel, Panel):
+    """手动固定碎块 - 选中哪些碎块就把哪些碎块钉在原地, 模拟时始终不动但参与碰撞"""
+
+    bl_label = "Pinned Shards"
+    bl_description = "Keep chosen shards fixed in place during simulation"
+    bl_translation_context = CONTEXT
+    bl_parent_id = "QD_PHYSICS_PT_main"
+
+    def draw(self, context):
+        """显示已固定块数, 提供固定, 取消固定, 选中已固定与清除按钮
+
+        context Blender 上下文
+        """
+        layout = self.layout
+        roots, _reason = selected_assets(context)
+        count = _pinned_count(roots) if roots else 0
+        if not roots:
+            layout.label(text="Select shards to pin them in place", text_ctxt=CONTEXT, icon="INFO")
+        elif count:
+            text = tr(CONTEXT, "{count} shards pinned", count=count)
+            layout.label(text=text, translate=False, icon="PINNED")
+        else:
+            layout.label(text="No shards pinned", text_ctxt=CONTEXT, icon="UNPINNED")
+        row = layout.row(align=True)
+        row.enabled = bool(roots)
+        row.operator(QD_PHYSICS_OT_pin.bl_idname, icon="PINNED")
+        row.operator(QD_PHYSICS_OT_unpin.bl_idname, icon="UNPINNED")
+        row = layout.row(align=True)
+        row.enabled = bool(roots) and count > 0
+        row.operator(QD_PHYSICS_OT_select_pinned.bl_idname, icon="RESTRICT_SELECT_OFF")
+        row.operator(QD_PHYSICS_OT_clear_pinned.bl_idname, icon="X")
+
+
 # 参数子面板: 挂在主面板下, 按分组顺序排列
 SUBPANELS = parameter_panels(QD_PHYSICS_PT_main, SCHEMA, (), GROUPS, _param_active)
+# 全部面板的注册顺序: 主面板在上, 固定碎块排在受击前状态之后, 默认收起的碰撞排在最后
+PANELS = (QD_PHYSICS_PT_main, *SUBPANELS[:-1], QD_PHYSICS_PT_pinned, SUBPANELS[-1])

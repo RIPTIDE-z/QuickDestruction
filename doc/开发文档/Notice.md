@@ -1,162 +1,71 @@
 # 开发注意事项
 
-本文件记录开发与审核中解决过的难题、可复现的验证方法，以及已确认但尚未修复的缺陷。
-每条都给出依据（代码位置或实测结果），不写未经验证的推测。
+本文件记录当前尚未修复的缺陷、已解决难题的沉淀经验，以及开发期常用的验证命令。所有条目均对照源码与实测结果编写。
 
-## 一、已确认的缺陷（尚未修复）
+## 一、遗留缺陷与已知行为
 
-### 1. 弹道求交用局部坐标，源物体不在原点时命中全错
+### 1. 起动受阻判定的采样步长未乘物体缩放
 
-- 弹道驱动的入口点、通道、出口点与停深全部错位。
-- `common/planning.py:109` 用 `BVHTree.FromObject(source, depsgraph)` 建树，
-  它返回的是源物体的**局部坐标**；`planning.py:144-155` 却用世界坐标的路径点做 `ray_cast`。
-  同一个函数的失败分支（`planning.py:112-114`）用 `world @ vertex.co` 建世界坐标树，两个分支坐标系不一致。
-- 实测（Blender 5.2.2，立方体放在世界 x=5）：世界射线从 (-10,0,0) 沿 +X 射出，
-  `FromObject` 命中 (-1,0,0)（局部坐标），正确世界坐标应为 (4,0,0)。
-  沿世界路径求全部穿越点得到 x=-1 与 x=1，正确应为 x=4 与 x=6。
-  源物体被 `hide_set` 隐藏后 `FromObject` 仍然成功且仍是局部坐标；
-  只有 `hide_viewport=True` 时才抛 `ValueError` 走世界坐标分支。
-- `tests/blender/verify_dynamics.py` 的弹道用例源物体在原点且变换为单位矩阵，所以测试没发现这个问题。
-- 修复可以用 `source.matrix_world.inverted()` 把世界射线换到局部，或两个分支统一用 `FromPolygons([world @ v])`。
-- 验证脚本 `tmp/script/probe_bvh_space.py` 把源物体放在非原点后比对穿越点。
+- 位置：`source/tools/Simulation/core/blocking.py` 的 `Walls._scan`（`wanted = ceil(reach / max(geometry.radius * STEP_RATIO, 1e-6))`）。
+- 问题：`geometry.radius` 是局部坐标下的半径，没有乘以 `max(matrix.to_scale())`。当物体缩放远小于 1 时，粗采样步长比设计更粗，快速起动的碎块可能跨过薄墙。
+- 补充：`MAX_STEPS = 16`、`GRID = 64` 时粗段宽为 4 格，经 `REFINE = 3` 次整数二分（`4 -> 2 -> 1 -> 0`）后，第 3 次二分与前一次落在同一整数格，实际分辨率为 1 格，与 `MAX_STEPS = 8` 相同。
 
-### 2. 关闭"锐边"与"断面顶点组"后碎块没有 `qd_interior` 面属性
+### 2. 重烘焙后的动作名会带 `.001` 后缀
 
-- 绑定构建的断面盒投影静默失效（读不到属性就跳过，不报错）。
-- `tools/MeshFracture/settings.py:527-533` 的 `uses_interior` 是两项的"或"，
-  `pipeline.py:199-200` 只在 `finishes_interior` 为真时调用 `interior.finish_interior`，
-  而 `qd_interior` 的唯一写入点是 `interior.py:37-46`。
-- 实测（Blender 5.2.2，立方体 8 种子）：默认参数下属性存在且断面面数正确；
-  两项都关时 8 块碎块全部没有该属性；只关锐边时同样全部缺失；只关断面顶点组时正常。
-  保留布尔修改器（`use_debug_bool`）时也不写。
-- 文档与实现不符：`doc/开发文档/Architecture.md` 的资产契约表把 `qd_interior` 写成网格破碎总是写入。
-  部件转碎块与按 UV 岛拆分（`interior.finish_original`）确实总是写，只有切割路径会漏。
-- 验证脚本 `tmp/script/probe_qd_interior.py`。
+- 位置：`source/tools/Simulation/core/bake.py` 的 `_write_results` 与 `source/tools/Simulation/core/flight.py`。
+- 现象：两阶段提交要求先建立新动作、提交之后再由 `_discard_old` 删除旧动作。重名时 Blender 会自动为新动作加上 `.001` 后缀。
+- 处理原则：动作名只用于显示，下游一律通过资产上的模拟记录指针 `asset.sim_action(root)` 读取动作，不要按名称查找。
 
-### 3. 物理修订号在移除后重置，模拟状态可能误报"输入未变"
+## 二、已修复问题与解决经验
 
-- `tools/Physics/core/apply.py:195` 的 `rev` 在上一次记录的基础上加一，
-  `apply.py:291` 移除物理时清空记录。移除后重新应用，`rev` 又从 1 开始。
-  `common/status.py:216` 只比较 `rev` 是否相等。
-- 复现步骤：应用物理（rev 1）→ 烘焙 → 移除物理 → 改材料后重新应用（rev 仍是 1）
-  → 驱动与环境签名未变时 `simulation_status` 返回"输入未变"，但质量与摩擦已经变了。
-- 修复可以让 `rev` 用不清空的单调递增计数，或在移除时保留旧 `rev`。
+以下问题此前存在，现已在代码中解决，保留记录以免重复踩坑：
 
-### 4. 提交阶段的删除不在写前快照里
+| 问题 | 根因 | 修复方式与源码位置 |
+| --- | --- | --- |
+| 弹道求交在源物体不在原点时错位 | `BVHTree.FromObject` 返回局部坐标，而路径点是世界坐标，失败回退分支又用世界坐标 | 两个分支统一改用 `geometry.world_tree(mesh, world)` 构建世界坐标树（`source/common/planning.py` `_source_tree`） |
+| 关闭锐边与断面顶点组后缺少 `qd_interior` 面属性 | `finishes_interior` 曾依赖两项开关的“或”，关闭后跳过断面收尾 | `finishes_interior` 改为直接跟随 `bakes_booleans`，烘焙布尔结果时总是写入 `qd_interior`（`source/tools/MeshFracture/settings.py`、`core/interior.py`） |
+| 移除物理后重新应用导致修订号回退为 1 | `rev` 曾基于可被清空的 `_qd_physics` 记录递增，重应用后与旧模拟记录撞号 | 在根集合增加只增不减的 `_qd_physics_rev` 计数器，移除物理时不清空（`source/common/asset.py` `next_physics_rev`） |
+| 提交阶段删除旧成果不在写前快照内 | 曾在提交前直接删除旧动作与旧导出集合，中途失败无法回滚 | 模拟烘焙与绑定构建均改为提交后再执行 `_discard_old` 清理旧数据并单独捕获异常；绑定构建提交前先用 `_yield_names` 让出最终名字（`bake.py`、`Rig/core/build.py`） |
+| 环境刚体签名漏掉开关且浮点未量化 | 未包含 `enabled` 与 `kinematic`，且直接格式化浮点数 | 补入两个开关，所有浮点统一走 `drivers.quantize`（`source/common/status.py` `environment_signature`） |
+| `reset` 阶段 API 未校验资产 | 未调用 `asset.validate`，传入副本或未知格式集合不会报错 | 在 `source/tools/Simulation/core/reset.py` 入口补上 `asset.validate(roots)` |
+| 非复合形状时仍改写子物体刚体 | 无条件对直接网格子物体建立凸包刚体，移除时一并删除 | 限定仅 `collision_shape == "COMPOUND"` 时处理子物体，且只操作本次新建刚体的子块（`source/tools/Physics/core/apply.py` `_build_parts`） |
+| 嵌套深度判定把开放曲面计入遮挡 | `_enclosed` 仅排除自身，未排除不封闭的连通块 | 过滤条件增加 `closed[owner[face]]`（`source/common/hollow.py` `_enclosed`） |
+| 零缩放驱动退化为全场景覆盖或崩溃 | 奇异矩阵用 `inverted_safe()` 得到零矩阵，归一化距离恒为 0，叉积得到零向量 | `snapshot()` 检测作用空间行列式 `<= DEGENERATE_DETERMINANT` 时直接抛 `DriverError`（`source/common/drivers.py`） |
+| 基准脚本实际烘焙 91 帧却按 60 帧折算 | 调用 `bake` 传空配置使用了默认 0 到 90 帧 | 显式传入 `{"frame_start": 0, "frame_end": FRAMES - 1}`（`scripts/bench_pipeline.py`） |
 
-- 模拟烘焙：`tools/Simulation/core/bake.py:410-421` 删除旧成果动作与旧绑定，
-  这两步不在 `result` 快照里。多资产烘焙时删到一半出错，已删的旧成果无法恢复。
-- 绑定构建：`tools/Rig/core/build.py:603-619` 先删旧导出集合再改名，
-  失败时 `log.undo` 只会把记录恢复到"指向已删除的集合"。
-- 修复可以把删除登记成可撤回的动作，或整体移到 `committed` 置真之后。
+## 三、开发验证经验
 
-### 5. 环境刚体签名覆盖不全
+### BVH 与物体隐藏状态
 
-- `common/status.py:139-146` 的环境签名只含名字、`matrix_basis`、刚体类型、碰撞形状、
-  质量、摩擦、弹性，不含 `rigid_body.enabled` 与 `kinematic`，也不含网格几何。
-- 改这两个开关会改变碰撞与"是否为墙"的判定，但成果不会显示已过期。
-- 另一处与文档不符：`doc/开发文档/Architecture.md` 写"签名里的浮点数按 1e-6 量化"，
-  但 `status.py:144-145` 把质量、摩擦、弹性直接放进 f-string，没有走 `quantize`。
+- `BVHTree.FromObject(obj, depsgraph)` 返回局部坐标，需要世界坐标求交时应自己把顶点变换到世界坐标后调用 `BVHTree.FromPolygons`（项目已封装 `common.geometry.world_tree`）。
+- `obj.hide_set(True)`（视口眼睛图标隐藏）不影响依赖图求值，`obj.hide_viewport = True`（全局停用视口）会使求值网格不可用，退回原始网格时要保证两条路径坐标系一致。
 
-### 6. 起动受阻判定与文档的出入
+### `new_from_object` 的数据层保留
 
-- 墙的判据：`tools/Simulation/core/blocking.py:305-314` 只检查 `not obj.rigid_body.kinematic`，
-  不看物体上是否挂了动作。带动画数据但没开"动画"开关的被动刚体仍算墙。
-- 采样步长：`blocking.py:492` 用 `geometry.radius * STEP_RATIO`，`radius` 是局部长度，
-  没有乘物体缩放。物体缩放小于 1 时采样比设计更粗，可能漏掉薄墙。
-- 常量与注释矛盾：`blocking.py:39-40` 的注释要求 `MAX_STEPS` 不大于 `GRID / 2 ** REFINE`（= 8），
-  但 `MAX_STEPS = 16`。二分后仍落在整数格上，只是精度低于注释声称的水平。
+`source/tools/Rig/core/seamless.py` 调用 `bpy.data.meshes.new_from_object(evaluated)` 时未传 `preserve_all_data_layers=True`，`swap.py` 传了。Blender 5.2.2 实测两种写法均完整保留 UV 层、颜色属性与自定义属性，含修改器时一致，无需额外统一。
 
-### 7. 重烘焙的动作名会带 `.001` 后缀
+### 单元测试守卫的范围边界
 
-- `bake.py:320` 先用 `bpy.data.actions.new(RESULT_PREFIX + root.name)` 建新动作，
-  旧动作到 `bake.py:414-418` 才删。Blender 遇同名会自动加后缀。
-  `tools/Simulation/core/flight.py` 的飞行动画同样。
-- 名字只用于显示，功能不受影响；下游应按资产上的模拟记录取动作，不要按名字猜。
+`tests/unit/test_guards.py` 通过 AST 检查分层方向与 `_qd_` 契约键：
+- 已覆盖 `import`、`from ... import ...`（包括 `from source import framework`）以及 `importlib.import_module` / `__import__` 的字符串字面量参数；
+- 契约键检查依赖 `ast.Constant`，若通过字符串拼接构造 `_qd_` 键或动态拼装模块名仍需靠人工代码审阅把关。
 
-### 8. `reset` 阶段 API 不校验资产
-
-- `tools/Simulation/api.py:55-63` 只 `busy.ensure_idle()`，
-  没有调用 `asset.validate`（`bake` 在 `session.py:80`、`add_ground` 在 `ground.py:119` 都有）。
-- 脚本直接传入被复制的资产根集合或格式未知的集合时不会报错。
-
-### 9. 复合形状的子物体刚体被无条件改写
-
-- `tools/Physics/core/apply.py:225` 无条件调用 `_build_parts`，
-  `_build_parts`（`apply.py:150-168`）对所有直接网格子物体建立刚体数据并把碰撞形状改成凸包，
-  不管碎块自己的 `collision_shape` 是不是复合。
-- 凸包或网格模式下也会给子物体造刚体；移除物理时（`apply.py:288-289`）会把它们一起删掉，
-  撤回时也不恢复它们原本是否在刚体世界里。
-
-### 10. 嵌套深度判定把开放曲面也计入遮挡
-
-- `common/hollow.py:87-98` 的 `_enclosed` 只排除自己（`owner[face] != index`），
-  没有排除不封闭的块。`reversed_faces`（`hollow.py:126-128`）只保证"不封闭的块自己不翻转"。
-- 模型里混有额外开放面片时，嵌套深度的奇偶可能被改变，选错要翻转的封闭曲面。
-  文档已按实际行为改写。
-
-### 11. 零缩放的驱动会命中全场景或崩溃
-
-- `common/drivers.py:674` 对奇异矩阵用 `inverted_safe()`，得到零矩阵；
-  `common/impulse.py:451` 的 `u` 恒为 0，`falloff_factor(0, ...)` 返回 1，作用范围退化为整个场景。
-  区域同理（`impulse.py:516-525`）。
-- 崩溃路径：`impulse.py:281-290` 的 `_basis` 里 `normalize(cross(...))` 返回 `None`，
-  随后 `cross(direction, None)` 抛 `TypeError`。推力轴为零向量且锥角大于 0 时触发，旋涡同理。
-
-### 12. 基准脚本的帧范围与文档不符
-
-- `scripts/bench_pipeline.py:62` 把场景帧范围设为 1 到 60，
-  但 `bench_pipeline.py:75` 调用 `bake(bpy.context, [root], {})` 用的是默认参数
-  （`tools/Simulation/settings.py:23/33/43`：`use_scene_range=False`、第 0 到 90 帧），
-  实际烘焙 91 帧，而 `bench_pipeline.py:82` 按 `FRAMES = 60` 换算每帧耗时。
-- `doc/使用说明/Simulation.md` 的耗时表无法用该脚本直接复现。
-
-## 二、验证方法与经验
-
-### 用真实 Blender 验证 BVH 与数据层行为
-
-`BVHTree.FromObject(object, depsgraph)` 返回局部坐标，这是弹道缺陷的根因。
-写探针时要注意：源物体被 `hide_set` 隐藏后 `FromObject` 仍然成功，
-只有 `hide_viewport=True` 才会抛 `ValueError`，两种隐藏方式的行为不同。
-
-### `new_from_object` 的 `preserve_all_data_layers`
-
-`tools/Rig/core/seamless.py:120,182` 没有传 `preserve_all_data_layers=True`，
-而 `tools/Rig/core/swap.py:120-121` 传了。实测（Blender 5.2.2）两种写法结果完全相同：
-UV 层、颜色属性与自定义属性都没有丢失，带修改器时也一样。
-所以这处不一致目前没有实际影响，不必当作缺陷处理。
-
-### 单元测试守卫的漏网情形
-
-`tests/unit/test_guards.py` 的分层检查只处理 `ast.Import` 与 `ast.ImportFrom`：
-
-- `from source import framework` 记录到的模块名是 `source`，`startswith("source.framework")` 不匹配，逃过检查；
-- `importlib.import_module("source.tools.X")` 与 `__import__` 完全不被记录；
-- 契约键只查 `ast.Constant`，`"_" + "qd_asset"` 这类拼接可以绕过。
-
-函数内的延迟 `import` 仍会被 `ast.walk` 捕获。当前代码没有违规，
-但守卫规则本身比它声称的弱。
-
-### 注释规范的现状
-
-`AGENTS.md` 要求重要代码有简洁的中文注释，句末不加句号、不写行尾注释、写在代码上一行。
-实测 `source/` 下 1632 行注释：纯中文 1385 行，纯英文 0 行，含中文标点 0 处，以句号结尾 0 处。
-现状符合规范。
-
-### 跑测试与检查的命令
+### 常用检查与测试命令
 
 ```powershell
-# 单元测试（uv 在本机报 trampoline 错误时，直接用虚拟环境里的解释器）
+# 单元测试（若 uv 遇到本机 trampoline 问题，可直接调用虚拟环境解释器）
 .\.venv\Scripts\python.exe -m pytest -q
 
-# ruff
+# 代码格式化与检查
 uv run ruff format .
 uv run ruff check --fix .
 uv run ruff check .
 
-# 后台 Blender 探针
-& 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' -b --factory-startup --python-exit-code 1 --python tmp\script\probe_bvh_space.py
+# 全套测试（单元测试 + 后台与界面 Blender 测试）
+.\.venv\Scripts\python.exe scripts/run_tests.py 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
+
+# 运行单个临时探针脚本（仓库根目录加入 sys.path，以 source 为包根）
+& 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' -b --factory-startup --python-exit-code 1 --python tmp\script\probe.py
 ```
 
-导入插件模块时要把仓库根目录加入 `sys.path`（以 `source` 为包根），
-只加 `source/` 会报 `attempted relative import beyond top-level package`。
+在临时脚本中导入插件模块时，要把仓库根目录加入 `sys.path` 并从 `source.` 导入；只把 `source/` 加入 `sys.path` 会触发 `attempted relative import beyond top-level package`。

@@ -8,7 +8,16 @@ from .core import apply as _apply
 from .core.apply import PhysicsResult
 from .settings import SCHEMA, complete_config
 
-__all__ = ("PhysicsResult", "apply_physics", "remove_physics", "reset_rest")
+__all__ = (
+    "PhysicsResult",
+    "apply_physics",
+    "clear_pinned",
+    "pin_shards",
+    "pinned_shards",
+    "remove_physics",
+    "reset_rest",
+    "unpin_shards",
+)
 
 
 def apply_physics(context, roots, config):
@@ -44,3 +53,42 @@ def reset_rest(context, roots):
     """
     busy.ensure_idle()
     return _apply.reset_rest(context, list(roots))
+
+
+def pin_shards(objects):
+    """把选中的碎块设为手动固定, 模拟中始终不动并作为被动刚体参与碰撞
+
+    objects 选中的碎块物体序列
+    返回 处理的碎块数
+    """
+    busy.ensure_idle()
+    return _apply.set_pinned(list(objects), True)[0]
+
+
+def unpin_shards(objects):
+    """取消选中碎块的手动固定状态
+
+    objects 选中的碎块物体序列
+    返回 实际取消固定的碎块数
+    """
+    busy.ensure_idle()
+    return _apply.set_pinned(list(objects), False)[1]
+
+
+def clear_pinned(roots):
+    """清除资产里全部碎块的手动固定状态
+
+    roots 资产根集合序列
+    返回 清除的碎块数
+    """
+    busy.ensure_idle()
+    return _apply.clear_pinned(list(roots))
+
+
+def pinned_shards(roots):
+    """列出资产里全部已手动固定的碎块
+
+    roots 资产根集合序列
+    返回 已固定的碎块物体列表
+    """
+    return _apply.pinned_shards(list(roots))

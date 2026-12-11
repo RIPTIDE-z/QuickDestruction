@@ -54,7 +54,22 @@
     "{count} shards are not closed; their convex hull volume is used": "{count} 块碎块不封闭，体积按凸包计算",
     "{material}, {mass}": "{material}，{mass}",
     "{value:.1f} kg": "{value:.1f} 千克",
-    "{value:.1f} t": "{value:.1f} 吨"
+    "{value:.1f} t": "{value:.1f} 吨",
+    "Pinned Shards": "固定碎块",
+    "Pin Selected": "固定选中",
+    "Unpin Selected": "取消固定",
+    "Select Pinned": "选中已固定",
+    "Clear Pinned": "清除固定",
+    "Select the shards to pin or unpin": "请选中要固定或取消固定的碎块",
+    "Select shards to pin them in place": "选中碎块后可将其固定在原地",
+    "No shards pinned": "当前没有固定的碎块",
+    "{count} shards pinned": "已固定 {count} 块碎块",
+    "Pinned {count} shards": "已固定 {count} 块碎块",
+    "Unpinned {count} shards": "已取消固定 {count} 块碎块",
+    "None of the selected shards are pinned": "选中的碎块都没有被固定",
+    "Selected {count} pinned shards": "已选中 {count} 块固定碎块",
+    "No shards are pinned": "没有已固定的碎块",
+    "Cleared {count} pinned shards": "已清除 {count} 块碎块的固定状态"
   },
   "tooltips": {
     "Rigid body material and behavior of fractured assets": "破碎资产的刚体材料与受击前的行为",
@@ -91,6 +106,11 @@
     "Collision margin used in Fixed mode; keep it below half the gap between shards to avoid overlaps at the start.": "固定模式使用的碰撞边距；应小于碎块间隙的一半，以免开始时相互重叠。",
     "Show the settings the selected asset was applied with in this panel, to review or adjust them": "把所选资产应用时使用的设置显示到此面板，便于查看或调整",
     "Shards hold still until a driver starts them, and stop anything driven into them; use Sleeping when a driver covers only part of the shards.": "碎块保持不动，直到被驱动起动，被驱动撞上的碎块会被它挡住；驱动只覆盖一部分碎块时请改用休眠。",
-    "How hard it is for a bullet to pierce the material, relative to concrete; a bullet spends this much of its penetration per unit of thickness.": "子弹穿过这种材料有多难，以混凝土为 1；每穿过一单位厚度，子弹消耗这么多穿透力。"
+    "How hard it is for a bullet to pierce the material, relative to concrete; a bullet spends this much of its penetration per unit of thickness.": "子弹穿过这种材料有多难，以混凝土为 1；每穿过一单位厚度，子弹消耗这么多穿透力。",
+    "Keep chosen shards fixed in place during simulation": "把指定的碎块在模拟期间固定在原地",
+    "Fix the selected shards in place so they never move during simulation while still colliding with other shards": "将选中的碎块固定在原地，模拟期间始终不动，但仍与其他碎块碰撞",
+    "Let the selected shards follow the asset's Before Impact behavior again": "取消选中碎块的固定状态，恢复按资产的受击前状态参与模拟",
+    "Select all manually pinned shards of the selected assets": "选中所选资产里全部已手动固定的碎块",
+    "Unpin every manually pinned shard of the selected assets": "清除所选资产里全部碎块的手动固定状态"
   }
 }

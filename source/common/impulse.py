@@ -62,6 +62,8 @@ class ShardInfo:
     mass: float = 0.0
     # 碎块最薄的方向上的尺寸, 用于子步建议
     thickness: float = 0.0
+    # 是否被手动固定: 为真时视为锚定, 始终不动但参与碰撞
+    pinned: bool = False
 
 
 @dataclass(frozen=True)
@@ -538,7 +540,8 @@ def resolve_mode(shard, rules, asset_lowest, zones=()):
     inside = [zone for zone in zones if zone_contains(zone, shard.center)]
     if any(zone.zone_action == ZONE_EXCLUDE for zone in inside):
         return EXCLUDED
-    if any(zone.zone_action == ZONE_ANCHOR for zone in inside):
+    # 手动固定与区域锚定同级: 始终不动, 优先级高于区域覆盖与资产默认状态
+    if shard.pinned or any(zone.zone_action == ZONE_ANCHOR for zone in inside):
         return ANCHORED
     # 底部锚定: 碎块最低点离资产最低点不超过锚定高度
     if rules.anchor_bottom and shard.lowest <= asset_lowest + rules.anchor_height:

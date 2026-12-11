@@ -5,12 +5,15 @@ from pathlib import Path
 from ...framework.contract import ToolSpec
 from .constants import TOOL_ID
 from .interaction import (
-    SUBPANELS,
+    PANELS,
     QD_PHYSICS_OT_apply,
+    QD_PHYSICS_OT_clear_pinned,
     QD_PHYSICS_OT_load_applied,
+    QD_PHYSICS_OT_pin,
     QD_PHYSICS_OT_remove,
     QD_PHYSICS_OT_reset_rest,
-    QD_PHYSICS_PT_main,
+    QD_PHYSICS_OT_select_pinned,
+    QD_PHYSICS_OT_unpin,
 )
 from .settings import SCHEMA
 
@@ -23,8 +26,11 @@ TOOL = ToolSpec(
         QD_PHYSICS_OT_load_applied,
         QD_PHYSICS_OT_remove,
         QD_PHYSICS_OT_reset_rest,
-        QD_PHYSICS_PT_main,
-        *SUBPANELS,
+        QD_PHYSICS_OT_pin,
+        QD_PHYSICS_OT_unpin,
+        QD_PHYSICS_OT_select_pinned,
+        QD_PHYSICS_OT_clear_pinned,
+        *PANELS,
     ),
     schema=SCHEMA,
     presets=True,

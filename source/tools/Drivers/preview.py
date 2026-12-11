@@ -27,12 +27,16 @@ HEAD_RATIO = 0.25
 HEAD_ANGLE = math.radians(25.0)
 # 撞击点十字标记的半长, 世界单位
 MARK_SIZE = 0.1
+# 锚定与手动固定碎块十字标记的最小半长, 世界单位
+ANCHORED_MIN_SIZE = 0.02
 # 颜色: 最早起动的蓝
 EARLY = (0.2, 0.5, 1.0, 1.0)
 # 颜色: 最晚起动的红
 LATE = (1.0, 0.25, 0.2, 1.0)
 # 颜色: 不按时间着色时的橙
 PLAIN = (1.0, 0.6, 0.1, 1.0)
+# 颜色: 锚定与手动固定碎块的浅灰白
+ANCHORED = (0.85, 0.85, 0.9, 0.9)
 # 颜色: 弹道路径的青
 PATH = (0.2, 0.9, 0.9, 1.0)
 # 颜色: 弹道入口标记的绿
@@ -80,16 +84,38 @@ def _arrow(start, tip, color):
     return lines
 
 
-def _cross(point, color):
-    """撞击点的三轴十字标记
+def _cross(point, color, size=MARK_SIZE):
+    """三轴十字标记
 
-    point 撞击点
+    point 标记中心
     color 颜色
+    size 十字半长, 世界单位
     返回 [(起点, 终点, 颜色)]
     """
     lines = []
     for axis in (Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))):
-        lines.append((point - axis * MARK_SIZE, point + axis * MARK_SIZE, color))
+        lines.append((point - axis * size, point + axis * size, color))
+    return lines
+
+
+def _anchored_lines(items):
+    """锚定与手动固定的碎块在质心画一个轻量十字, 视口里与会被起动的碎块一眼区分
+
+    items AssetPlan 列表
+    返回 [(起点, 终点, 颜色)]
+    """
+    lines = []
+    for item in items:
+        for info in item.infos:
+            if item.plan.shards[info.key].mode != impulse.ANCHORED:
+                continue
+            # 按碎块厚度自适应十字尺寸, 防止在微小碎片上过大或在大模型上看不见
+            size = (
+                min(max(info.thickness * 0.4, ANCHORED_MIN_SIZE), MARK_SIZE)
+                if info.thickness > 0.0
+                else MARK_SIZE * 0.5
+            )
+            lines += _cross(Vector(info.center), ANCHORED, size)
     return lines
 
 
@@ -167,7 +193,11 @@ def preview_lines(context, roots, scale, by_time):
     # 绘制回调里不能刷新视图层, 所以 refresh=False
     items = compile_assets(context, roots, refresh=False)
     snapshots = [drivers.snapshot(obj) for obj in drivers.driver_objects(context.scene)]
-    return _velocity_lines(items, scale, by_time) + _path_lines(snapshots, items)
+    return (
+        _velocity_lines(items, scale, by_time)
+        + _anchored_lines(items)
+        + _path_lines(snapshots, items)
+    )
 
 
 def _roots(context):

@@ -96,6 +96,7 @@ def shard_info(shard, rest, asset_id):
         lowest=lowest + rest[2][3],
         mass=body.mass if body is not None else 0.0,
         thickness=min(extents),
+        pinned=shards.is_pinned(shard),
     )
 
 

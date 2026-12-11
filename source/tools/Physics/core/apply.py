@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from mathutils import Matrix
 
 from ....common import asset, rigidbody
+from ....common import shards as shard_marks
 from ....common.blender_context import mesh_edit, vertex_coordinates
 from ....common.created_data import CreatedData, WriteLog, run_all
 from ....common.geometry import convex_hull_volume, is_not_closed, vertex_mean, volume_centroid
@@ -317,6 +318,99 @@ def remove(context, roots):
     return len(shards)
 
 
+def _bump_rev(root):
+    """已应用物理时把物理修订号加一, 让依赖它的模拟成果, 绑定与预览缓存自动感知变化
+
+    root 资产根集合
+    """
+    record = asset.physics_record(root)
+    if record is None:
+        return
+    record["rev"] = asset.next_physics_rev(root)
+    asset.set_physics_record(root, record)
+
+
+def _selected_shards(objects):
+    """从选中物体里筛出最终碎块并按所属资产分组
+
+    先校验资产身份与碎块路径唯一性, 排除源物体, 父碎块与非碎块物体
+    objects 选中的物体序列
+    返回 [(资产根集合, [选中的碎块, ...]), ...]; 没有选中任何碎块时抛 PhysicsError
+    """
+    roots = asset.resolve(objects)
+    # 逐资产取合法碎块集合, 既检查路径重复, 又把源物体与父碎块自然排除在外
+    valid = {root.name: set(asset.shards_of(root)) for root in roots}
+    selected = {root.name: [] for root in roots}
+    seen = set()
+    for obj in objects:
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        for root in roots:
+            if obj in valid[root.name]:
+                selected[root.name].append(obj)
+                break
+    groups = [(root, selected[root.name]) for root in roots if selected[root.name]]
+    if not groups:
+        raise PhysicsError("Select the shards to pin or unpin")
+    return groups
+
+
+def set_pinned(objects, pinned=True):
+    """把选中的碎块设为手动固定或取消固定; 实际发生变化的资产递增物理修订号
+
+    objects 选中的物体序列
+    pinned 为真时固定, 为假时取消固定
+    返回 (处理的碎块数, 实际改变状态的碎块数)
+    """
+    groups = _selected_shards(objects)
+    total, changed = 0, 0
+    for root, items in groups:
+        asset_changed = 0
+        for shard in items:
+            if shard_marks.is_pinned(shard) != pinned:
+                shard_marks.set_pinned(shard, pinned)
+                asset_changed += 1
+        # 只有状态真的变化时才递增修订号, 避免重复操作无故让模拟成果过期
+        if asset_changed:
+            _bump_rev(root)
+        total += len(items)
+        changed += asset_changed
+    return total, changed
+
+
+def clear_pinned(roots):
+    """清除资产里全部碎块的手动固定状态; 有改动的资产递增物理修订号
+
+    roots 资产根集合列表
+    返回 清除的碎块数
+    """
+    asset.validate(roots)
+    total = 0
+    for root in roots:
+        changed = 0
+        for shard in asset.shards_of(root):
+            if shard_marks.is_pinned(shard):
+                shard_marks.set_pinned(shard, False)
+                changed += 1
+        if changed:
+            _bump_rev(root)
+            total += changed
+    return total
+
+
+def pinned_shards(roots):
+    """列出资产里全部已手动固定的碎块
+
+    roots 资产根集合列表
+    返回 按资产与路径排序的已固定碎块列表
+    """
+    asset.validate(roots)
+    return [
+        shard for root in roots for shard in asset.shards_of(root) if shard_marks.is_pinned(shard)
+    ]
+
+
 def reset_rest(context, roots):
     """把碎块当前的世界矩阵记为新的静止姿态, 物理修订号加一, 依赖它的模拟随之过期
 
@@ -339,8 +433,6 @@ def reset_rest(context, roots):
         for shard in shards:
             asset.store_rest(shard, shard.matrix_world)
         # 修订号加一: 依赖旧静止姿态的模拟与绑定据此判为过期
-        record = asset.physics_record(root)
-        record["rev"] = asset.next_physics_rev(root)
-        asset.set_physics_record(root, record)
+        _bump_rev(root)
         count += len(shards)
     return count

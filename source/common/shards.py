@@ -16,6 +16,8 @@ PARENT_MARK = "_qd_parent"
 ASSET_MARK = "_qd_asset"
 # 静止姿态: 首次应用物理时记录的世界矩阵, 按行展开的 16 个浮点数
 REST_MARK = "_qd_rest"
+# 手动固定标记: 为真时碎块在模拟中始终锚定不动, 作为被动刚体参与碰撞
+PINNED_MARK = "_qd_pinned"
 # 碎块网格上的断面面属性: 布尔型, 面域, 为真的面是切割时新生成的内部断面; 下游据此给断面铺 UV 与材质
 INTERIOR_ATTRIBUTE = "qd_interior"
 # 碎块网格上的断面已展开标记: 布尔型, 面域, 为真的断面已经有自己的 UV (例如按 UV 岛拆分时展开的侧壁长条),
@@ -118,3 +120,24 @@ def clear_rest(shard):
     shard 碎块物体, 没有记录时什么也不做
     """
     shard.pop(REST_MARK, None)
+
+
+def is_pinned(shard):
+    """碎块是否被手动固定不动
+
+    shard 碎块物体
+    返回 已固定为真
+    """
+    return bool(shard.get(PINNED_MARK, False))
+
+
+def set_pinned(shard, pinned=True):
+    """设置碎块的手动固定状态; 取消固定时删除属性, 保持未固定碎块干净
+
+    shard 碎块物体
+    pinned 为真时固定, 为假时取消固定
+    """
+    if pinned:
+        shard[PINNED_MARK] = True
+    else:
+        shard.pop(PINNED_MARK, None)
