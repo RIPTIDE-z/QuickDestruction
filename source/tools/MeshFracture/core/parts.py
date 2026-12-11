@@ -12,7 +12,8 @@ from time import perf_counter
 import bmesh
 import bpy
 
-from ....common.created_data import CreatedData, run_all
+from ....common import shards
+from ....common.transaction import ObjectLedger, run_all
 from ..errors import MeshFractureError
 from . import cell_objects, interior, islands, materials, overlap, shard_objects
 from .naming import NamingPlan
@@ -206,7 +207,7 @@ def run(context, sources, settings):
     for obj in meshes:
         # 材质槽编号 0 总是合法, 其余要么是已有的槽, 要么是最后一个槽之后那个自动新建的断面材质槽
         materials.check_slot(obj, settings.material_index)
-    tracker, temp = CreatedData(), CreatedData()
+    tracker, temp = ObjectLedger(), ObjectLedger()
     try:
         depsgraph = context.evaluated_depsgraph_get()
         if len(meshes) == 1:
@@ -228,6 +229,8 @@ def run(context, sources, settings):
             source = _proxy_source(parts, tracker, temp)
         naming = NamingPlan(source, collection, settings, tracker, gap=0.0, hollow=False)
         if parts is not None:
+            # 代理源物体属于本资产内部数据 (不打 PATH_MARK, 不会混入碎块列表), 拆资产时随之彻底回收
+            source[shards.ASSET_MARK] = shards.asset_of(naming.root)
             naming.root.objects.link(source)
             source.hide_render = True
             source.hide_set(True)

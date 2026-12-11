@@ -102,9 +102,17 @@
     "Cut Selected Parts": "仅切选中的部件",
     "Uncut Parts": "不切的部件",
     "Selected Parts": "选中部件",
-    "No faces of \"{name}\" are selected; select the parts to cut in Edit Mode, or turn off Cut Selected Parts": "“{name}”没有选中的面；请在编辑模式里选中要切的部件，或者关闭“仅切选中的部件”"
+    "No faces of \"{name}\" are selected; select the parts to cut in Edit Mode, or turn off Cut Selected Parts": "“{name}”没有选中的面；请在编辑模式里选中要切的部件，或者关闭“仅切选中的部件”",
+    "Cannot rebuild \"{name}\" because its source object was deleted": "无法重建“{name}”，因为它的源物体已被删除",
+    "Create Variant": "新建变体",
+    "New Variant": "新建变体",
+    "Revert to Source": "还原源物体",
+    "Reverted {count} assets to their source objects": "已将 {count} 个资产还原到源物体"
   },
   "tooltips": {
+    "Create a new independent fractured asset instead of replacing the existing one": "创建一份独立的破碎变体资产，不替换已有资产",
+    "Remove shards and all downstream stages of the selected assets, restore the source objects and keep saved recipes for rebuilding": "清除所选资产的碎块与全部下游阶段，恢复源物体显示并保留历史配方便于重建",
+    "Generate fragments from selected editable meshes, or rebuild an existing asset in place; source objects are kept and, by default, hidden": "从选中的可编辑网格生成碎块，或对已有资产原地重建；源物体保留并默认隐藏",
     "Only for Split by UV Islands: UV length per meter for the side walls, each unwrapped as its own long strip along the crack.": "只用于“按 UV 岛拆分”：侧壁每米对应的 UV 长度；每段侧壁沿裂缝展开成一条独立的长条。",
     "Turn each UV island of the selected meshes into a shard without cutting; matching outer and inner islands of a thin shell are joined and closed with side walls": "把选中网格的每个 UV 岛直接转成一块碎块，不切割；薄壳外层与内层相互对应的 UV 岛合成一块，并沿裂缝补上侧壁封闭",
     "Only for Split by UV Islands: the UV map whose islands become the shards. Empty uses the active UV map.": "只用于“按 UV 岛拆分”：用哪一套 UV 的岛作为碎块。留空使用活动 UV。",
@@ -154,7 +162,6 @@
     "Create a DebugPoints object for every cut showing its seeds after jitter. It is not a shard.": "每次切割都创建一个 DebugPoints 物体，显示扰动后的种子。它不是碎块。",
     "Redraw after every cell and show the cut object as wireframe. Much slower; no effect in background mode.": "每生成一个胞体就重绘，并把被切物体显示为线框。会慢很多；后台模式下无效。",
     "Keep the Boolean modifiers on the convex cells instead of applying them. Skips recursion, island splitting, face merging, interior finishing and Cut Selected Parts.": "在凸胞体上保留布尔修改器而不应用。跳过递归、孤岛拆分、面合并、断面收尾和“仅切选中的部件”。",
-    "Generate fragments from selected editable meshes; source objects are kept and, by default, hidden": "从选中的可编辑网格生成碎块；源物体会保留，默认隐藏",
     "Cut selected meshes into fragments with a Voronoi pattern": "按 Voronoi 图案把选中的网格切成碎块",
     "Give the duplicated asset of the active object its own identity; its physics and simulation results are cleared and must be applied again": "为活动物体所在的副本资产生成独立身份；它的物理与模拟结果会被清除，需要重新应用",
     "Hide each source object in the viewport and in renders once its shards are created. The source is kept and can be shown again.": "碎块生成后在视口与渲染中隐藏源物体。源物体仍然保留，可以重新显示。",

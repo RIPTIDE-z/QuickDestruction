@@ -2,7 +2,7 @@
 
 from time import perf_counter
 
-from ....common.created_data import CreatedData, run_all
+from ....common.transaction import ObjectLedger, run_all
 from ..constants import BATCH_PARENTS
 from ..errors import MeshFractureError
 from ..settings import (
@@ -245,7 +245,7 @@ def run(context, sources, settings, rng):
     sources = sorted((obj for obj in sources if obj.type == "MESH"), key=lambda obj: obj.name_full)
     _check_sources(context, sources, settings)
     # 只记录并回收本次显式创建的数据
-    tracker = CreatedData()
+    tracker = ObjectLedger()
     # 实时重绘要让人看到已完成的碎块, 那时不隔离
     isolation = Isolation(context, tracker, not settings.use_debug_redraw)
     state = (tracker, isolation)

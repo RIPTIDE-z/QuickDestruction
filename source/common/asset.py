@@ -1,10 +1,12 @@
 """资产契约 - 每个源物体的破碎结果是一个资产, 以源物体集合为根
 
-身份, 清单与各阶段的生效记录都写在根集合上
+身份, 清单, 阶段配方与各阶段的生效记录都写在根集合上
 各工具只经由本模块解析, 校验与读写资产, 不直接拼写自定义属性名
 资产身份是根集合上的 UUID, 碎块身份是 UUID 加路径; 名字只用于显示
+还原到源物体时可将阶段配方暂存在源物体上, 以便改模后按历史配方一键重建
 """
 
+import json
 import uuid
 from itertools import pairwise
 
@@ -18,18 +20,21 @@ from .errors import DomainError
 FORMAT_MARK = "_qd_format"
 # 根集合上的源物体引用, ID 指针型自定义属性, 源物体改名后仍然有效
 SOURCE_REF_MARK = "_qd_source_ref"
+# 根集合上的源物体原始可见性快照: 还原到源物体时按原样恢复视口与渲染可见性
+SOURCE_STATE_MARK = "_qd_source_state"
+# 根集合或源物体上的阶段配方字典: {stage_id: {参数名: 值}}
+RECIPES_MARK = "_qd_recipes"
 # 根集合上的切割间隙, 等于切面内缩量的 2 倍
 GAP_MARK = "_qd_gap"
-# 根集合上的空心标记: 切割时把源物体里嵌套的内层曲面当作空腔, 其余工具从源物体取静止整体时要按同样的方式理解它
+# 根集合上的空心标记: 切割时把源物体里嵌套的内层曲面当作空腔, 其余工具按同样方式理解源物体
 HOLLOW_MARK = "_qd_hollow"
 # 根集合上的物理生效记录: 应用物理时实际使用的配置与修订号
 PHYSICS_MARK = "_qd_physics"
 # 根集合上的物理修订号计数器: 只增不减, 移除物理时也不清空
-# 模拟成果记下应用时的修订号, 移除后重新应用若又从 1 开始, 两次修订号相同会让状态误报"输入未变"
 PHYSICS_REV_MARK = "_qd_physics_rev"
 # 根集合上的模拟成果记录: 所属会话与当时的物理修订号
 SIM_MARK = "_qd_sim"
-# 根集合上的模拟成果动作, ID 指针型自定义属性; 它同时让动作在没有碎块使用时也不会被保存时丢弃
+# 根集合上的模拟成果动作, ID 指针型自定义属性
 SIM_ACTION_MARK = "_qd_sim_action"
 # 场景上的模拟会话记录: 会话标识 -> 参与者与输入快照
 RUNS_MARK = "_qd_sim_runs"
@@ -41,14 +46,14 @@ RIG_MARK = "_qd_rig"
 RIG_COLLECTION_MARK = "_qd_rig_collection"
 # 根集合上的导出记录: 对应的绑定与已写出的文件
 EXPORT_MARK = "_qd_export"
-# 骨架物体上的待机动作, ID 指针型自定义属性: 原物体切换时另导出一个待机文件; 它也让动作保存时不被丢弃
+# 骨架物体上的待机动作, ID 指针型自定义属性
 IDLE_ACTION_MARK = "_qd_idle_action"
 # 绑定产物 (导出集合, 骨架, 蒙皮网格, 动作) 的阶段标记值
 RIG_STAGE = "rig"
 # 弹体子物体上记下的原位置, 飞行动画写入前保存, 复位时放回
 FLIGHT_REST_MARK = "_qd_flight_rest"
 # 当前的清单格式版本
-FORMAT = 1
+FORMAT = 2
 
 # 没有选中任何资产时的消息
 NO_ASSET_MESSAGE = "Select shards of a fractured asset"
@@ -70,24 +75,195 @@ class AssetError(DomainError):
     """资产解析或校验失败 - 消息按框架上下文翻译"""
 
 
-def create_asset(root, source, gap, hollow=False):
-    """给新建的源物体集合写入资产清单
+def capture_source_state(context, source):
+    """记录源物体在隐藏前的视口与渲染可见性
 
-    root 新建的资产根集合
+    context Blender 上下文
+    source 源物体
+    返回 {"hide_render": bool, "hide_viewport": bool}
+    """
+    layer = context.view_layer.objects
+    hidden = source.hide_get() if source.name in layer else False
+    return {"hide_render": bool(source.hide_render), "hide_viewport": bool(hidden)}
+
+
+def restore_source_visibility(context, source, state):
+    """按快照恢复源物体的视口与渲染可见性
+
+    context Blender 上下文
+    source 源物体, 为 None 时什么也不做
+    state capture_source_state 记下的字典; 为 None 时默认恢复可见
+    """
+    if source is None:
+        return
+    data = state or {"hide_render": False, "hide_viewport": False}
+    source.hide_render = bool(data.get("hide_render", False))
+    if source.name in context.view_layer.objects:
+        source.hide_set(bool(data.get("hide_viewport", False)))
+
+
+def create_asset(root, source, gap, hollow=False, *, asset_id=None, source_state=None):
+    """给资产根集合写入资产清单
+
+    root 资产根集合
     source 源物体
     gap 切割间隙, 等于切面内缩量的 2 倍
     hollow 切割时是否把嵌套的内层曲面当作空腔
-    返回 新的资产标识
+    asset_id 指定复用已有资产标识; 为 None 时生成新 UUID
+    source_state 源物体可见性快照字典, 可为 None
+    返回 资产标识
     """
-    asset_id = uuid.uuid4().hex
-    root[shards.ASSET_MARK] = asset_id
+    identifier = uuid.uuid4().hex if asset_id is None else asset_id
+    root[shards.ASSET_MARK] = identifier
     root[FORMAT_MARK] = FORMAT
-    # ID 指针引用源物体: 改名后仍然有效; 同时记下名字用于显示和旧数据识别
+    # ID 指针引用源物体: 改名后仍然有效; 同时记下名字用于显示
     root[SOURCE_REF_MARK] = source
     root[shards.SOURCE_MARK] = source.name
     root[GAP_MARK] = float(gap)
     root[HOLLOW_MARK] = bool(hollow)
-    return asset_id
+    if source_state is not None:
+        set_source_state(root, source_state)
+    return identifier
+
+
+def source_state_of(root):
+    """读出资产创建时记录的源物体可见性快照
+
+    root 资产根集合
+    返回 状态字典; 没有记录或解析失败时为 None
+    """
+    raw = root.get(SOURCE_STATE_MARK)
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def set_source_state(root, state):
+    """写入源物体可见性快照 (支持单源物体与多物体部件模式的成员快照列表)
+
+    root 资产根集合
+    state 状态字典
+    """
+    payload = {
+        "hide_render": bool(state.get("hide_render", False)),
+        "hide_viewport": bool(state.get("hide_viewport", False)),
+    }
+    members = state.get("members")
+    if isinstance(members, list) and members:
+        payload["members"] = [
+            {
+                "name": str(item["name"]),
+                "hide_render": bool(item.get("hide_render", False)),
+                "hide_viewport": bool(item.get("hide_viewport", False)),
+            }
+            for item in members
+            if isinstance(item, dict) and item.get("name")
+        ]
+    root[SOURCE_STATE_MARK] = json.dumps(payload, sort_keys=True)
+
+
+def source_objects_of(root):
+    """返回拆除资产后应当恢复与选中的真实源物体列表
+
+    单源资产返回 [source]; 多物体部件资产返回尚存的各原始源物体列表
+    root 资产根集合
+    返回 源物体列表
+    """
+    state = source_state_of(root) or {}
+    members = state.get("members")
+    if isinstance(members, list) and members:
+        found = [bpy.data.objects.get(item["name"]) for item in members if item.get("name")]
+        return [obj for obj in found if obj is not None]
+    source = source_of(root)
+    if source is not None and shards.asset_of(source) != shards.asset_of(root):
+        return [source]
+    return []
+
+
+def _plain_recipe(values):
+    """把配方字典转为可稳定 JSON 化的 Schema 数据形态: set 转有序 list, tuple 转 list
+
+    values {参数名: 值}
+    返回 纯 JSON 可序列化字典
+    """
+    clean = {}
+    for key, value in values.items():
+        if isinstance(value, set):
+            clean[key] = sorted(value)
+        elif isinstance(value, tuple):
+            clean[key] = [float(item) if isinstance(item, float) else item for item in value]
+        elif isinstance(value, list):
+            clean[key] = list(value)
+        elif isinstance(value, bool | int | float | str) or value is None:
+            clean[key] = value
+        else:
+            clean[key] = str(value)
+    return clean
+
+
+def all_recipes(holder):
+    """读出资产根集合或源物体上保存的全部阶段配方
+
+    使用 JSON 字符串持久化, 避免 Blender IDProperty 把 bool 退化成 int 或拒绝字符串列表
+    holder 资产根集合或源物体
+    返回 {stage_id: {参数名: 值}}; 没有或解析失败时为空字典
+    """
+    raw = holder.get(RECIPES_MARK)
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def recipe_of(holder, stage_id):
+    """读出单个阶段的已生效配方
+
+    holder 资产根集合或源物体
+    stage_id 阶段标识
+    返回 参数字典; 没有记录时为 None
+    """
+    data = all_recipes(holder).get(stage_id)
+    return dict(data) if isinstance(data, dict) else None
+
+
+def set_recipe(holder, stage_id, values):
+    """写入单个阶段的配方
+
+    holder 资产根集合或源物体
+    stage_id 阶段标识
+    values 参数字典
+    """
+    recipes = all_recipes(holder)
+    recipes[stage_id] = _plain_recipe(values)
+    holder[RECIPES_MARK] = json.dumps(recipes, sort_keys=True)
+
+
+def set_all_recipes(holder, recipes):
+    """整体写入全部阶段配方
+
+    holder 资产根集合或源物体
+    recipes {stage_id: {参数名: 值}}
+    """
+    if not recipes:
+        clear_recipes(holder)
+        return
+    clean = {stage_id: _plain_recipe(values) for stage_id, values in recipes.items()}
+    holder[RECIPES_MARK] = json.dumps(clean, sort_keys=True)
+
+
+def clear_recipes(holder):
+    """清除资产根集合或源物体上的全部阶段配方
+
+    holder 资产根集合或源物体
+    """
+    holder.pop(RECIPES_MARK, None)
 
 
 def roots_by_id():
@@ -104,6 +280,18 @@ def roots_by_id():
     return index
 
 
+def roots_of_source(source):
+    """找出以指定源物体为源的全部资产根集合
+
+    source 源物体
+    返回 按名字排序的资产根集合列表
+    """
+    index = roots_by_id()
+    found = _source_roots(source, index)
+    found.sort(key=lambda root: root.name)
+    return found
+
+
 def _root_holding(obj, roots):
     """在同一标识的几个根集合里找出真正包含该物体的那个
 
@@ -111,7 +299,6 @@ def _root_holding(obj, roots):
     roots 共用同一标识的根集合列表
     返回 包含物体的根集合; 只有一个时直接返回, 都不包含时取第一个
     """
-    # 只有一个根时不必遍历集合内容
     if len(roots) == 1:
         return roots[0]
     return next((root for root in roots if obj.name in root.all_objects), roots[0])
@@ -125,7 +312,6 @@ def _check_root(root, index):
     """
     if root.get(FORMAT_MARK) != FORMAT:
         raise AssetError(FORMAT_MESSAGE, name=root.name)
-    # 标识被多个集合共用说明整个资产被复制过, 不知道该操作哪一份
     if len(index[shards.asset_of(root)]) > 1:
         raise AssetError(DUPLICATE_ASSET_MESSAGE, name=root.name)
 
@@ -148,17 +334,13 @@ def _root_of_object(obj, index):
     返回 根集合; 与资产无关的物体返回 None
     """
     asset_id = shards.asset_of(obj)
-    # 带资产标识的物体 (碎块, 父碎块) 直接按标识找根集合
     if asset_id is not None:
         roots = index.get(asset_id)
-        # 标识有但根集合不在了: 碎块被从资产里搬走了
         if not roots:
             raise AssetError(ORPHAN_MESSAGE, name=obj.name)
         return _root_holding(obj, roots)
-    # 有来源标记但没有资产标识: 旧版本生成的碎块, 不知道属于哪个资产
     if shards.SOURCE_MARK in obj:
         raise AssetError(LEGACY_MESSAGE, name=obj.name)
-    # 其余物体只有在恰好是某个资产的源物体时才算相关
     owners = _source_roots(obj, index)
     if len(owners) > 1:
         raise AssetError(AMBIGUOUS_SOURCE_MESSAGE, name=obj.name)
@@ -181,7 +363,6 @@ def resolve(objects):
             found[root.name] = root
     if not found:
         raise AssetError(NO_ASSET_MESSAGE)
-    # 全部找到后再统一核对, 报错时指向的是出问题的资产而不是顺序靠前的物体
     for root in found.values():
         _check_root(root, index)
     return [found[name] for name in sorted(found)]
@@ -190,7 +371,6 @@ def resolve(objects):
 def validate(roots):
     """核对显式给出的根集合: 必须是资产, 清单格式已知, 标识没有被别的集合共用
 
-    阶段 API 直接接收根集合, 不经过 resolve, 所以在入口处补上这道检查
     roots 根集合序列
     """
     index = roots_by_id()
@@ -221,12 +401,11 @@ def make_unique(root):
     """
     old_id = shards.asset_of(root)
     new_id = uuid.uuid4().hex
-    # 只改写带旧标识的物体: 根集合里混进来的其他物体不属于这个资产
     for obj in root.all_objects:
         if shards.asset_of(obj) == old_id:
             obj[shards.ASSET_MARK] = new_id
     root[shards.ASSET_MARK] = new_id
-    # 复制品不继承原资产的各阶段成果, 需要重新应用
+    # 复制品不继承原资产的各阶段成果, 也不继承下游阶段配方以外的运行态指针
     for key in (
         PHYSICS_MARK,
         PHYSICS_REV_MARK,
@@ -237,11 +416,10 @@ def make_unique(root):
         EXPORT_MARK,
     ):
         root.pop(key, None)
-    # 碎块的静止姿态也要清掉: 副本被挪动后重新应用物理时, 物理设置见到已有记录就不再刷新,
-    # 模拟会按副本挪动之前的位置起算
     for obj in root.all_objects:
         if shards.asset_of(obj) == new_id:
             shards.clear_rest(obj)
+            shards.clear_origin_shift(obj)
     return new_id
 
 
@@ -252,7 +430,6 @@ def shards_of(root):
     返回 按路径排序的碎块列表; 路径重复时抛 AssetError
     """
     asset_id = shards.asset_of(root)
-    # 必须同时带本资产标识与路径标记: 排除调试点这类带标识但不是碎块的物体
     items = [
         obj
         for obj in root.all_objects
@@ -261,11 +438,20 @@ def shards_of(root):
         and not shards.is_parent(obj)
     ]
     items.sort(key=shards.path_of)
-    # 排序后路径相同的碎块相邻, 逐对比较即可发现复制品
     for previous, current in pairwise(items):
         if shards.path_of(previous) == shards.path_of(current):
             raise AssetError(DUPLICATE_SHARDS_MESSAGE, name=root.name)
     return items
+
+
+def owned_objects(root):
+    """资产根集合树里属于本资产的全部物体 (含碎块, 父碎块与调试物体)
+
+    root 资产根集合
+    返回 物体列表
+    """
+    asset_id = shards.asset_of(root)
+    return [obj for obj in root.all_objects if shards.asset_of(obj) == asset_id]
 
 
 def source_of(root):
@@ -325,7 +511,7 @@ def hollow_of(root):
     """资产切割时是否把源物体里嵌套的内层曲面当作空腔
 
     root 资产根集合
-    返回 是空心为真; 旧资产没有记录, 按实体处理
+    返回 是空心为真
     """
     return bool(root.get(HOLLOW_MARK, False))
 
@@ -339,7 +525,6 @@ def rest_matrix(shard):
     values = shards.rest_of(shard)
     if values is None:
         return None
-    # 记录是按行展开的 16 个数, 每 4 个一行还原成矩阵
     return Matrix([values[0:4], values[4:8], values[8:12], values[12:16]])
 
 
@@ -353,7 +538,7 @@ def store_rest(shard, matrix):
 
 
 def clear_rest(shard):
-    """移除碎块的静止姿态记录, 用于撤回本次新记录的静止姿态
+    """移除碎块的静止姿态记录
 
     shard 碎块物体
     """
@@ -401,9 +586,8 @@ def set_physics_record(root, record):
 
 
 def clear_physics_record(root):
-    """移除物理生效记录; 依赖它的模拟成果随之失效
+    """移除物理生效记录; 修订号计数器保留
 
-    修订号计数器保留, 重新应用物理时拿到的是更大的修订号
     root 资产根集合
     """
     root.pop(PHYSICS_MARK, None)
@@ -478,8 +662,7 @@ def rig_objects(root):
     """资产导出集合里的骨架与蒙皮网格
 
     root 资产根集合
-    返回 (骨架列表, 网格列表), 各自按名字排序, 多个骨架时序号与文件名的对应保持稳定;
-         没有导出集合时为 None
+    返回 (骨架列表, 网格列表), 各自按名字排序; 没有导出集合时为 None
     """
     collection = rig_collection(root)
     if collection is None:
@@ -503,7 +686,7 @@ def set_rig_result(root, record, collection):
 
 
 def clear_rig_result(root):
-    """移除绑定记录, 导出集合引用与导出记录: 导出记录依赖绑定, 一起失效
+    """移除绑定记录, 导出集合引用与导出记录
 
     root 资产根集合
     """
@@ -541,11 +724,8 @@ def remove_rig_collection(collection, asset_id):
     linked = {}
     for obj in objects:
         animation = obj.animation_data.action if obj.animation_data else None
-        # 字典去重并保持顺序: 几个物体可能共用同一份数据; 骨架的待机动作随骨架一起删除
         items = (obj.data, animation, idle_action(obj))
         linked.update(dict.fromkeys(item for item in items if item is not None))
-    # 先删物体, 物体数据与动作的使用者随之减少, 之后才能判断它们是否还被别处使用
-    # 批量删除: 逐个删除数据块的代价随数据库规模增长
     if objects:
         bpy.data.batch_remove(objects)
     orphans = [item for item in linked if item.users == 0]
@@ -558,15 +738,107 @@ def remove_rig_collection(collection, asset_id):
 def discard_rig(root):
     """删除资产导出集合里的绑定产物, 并清除绑定与导出记录
 
-    模拟成果重新烘焙或复位后, 旧绑定里的动画已经与碎块对不上, 留着只会被误当成最新数据导出;
-    已经写到磁盘上的 FBX 文件不动, 只是导出记录随之清除; 没有绑定时什么也不做
     root 资产根集合
     """
     collection = rig_collection(root)
-    # 先清记录再删数据: 记录里的集合指针在删除后会失效
     clear_rig_result(root)
     if collection is not None:
         remove_rig_collection(collection, shards.asset_of(root))
+
+
+def _descendant_collections(collection):
+    """按后序遍历列出子集合 (不含自身), 便于先删空叶子集合再删父集合
+
+    collection 起始集合
+    返回 子集合列表
+    """
+    found = []
+    for child in list(collection.children):
+        found.extend(_descendant_collections(child))
+        found.append(child)
+    return found
+
+
+def remove_asset_contents(root):
+    """删除资产根集合下属于本资产的全部碎块, 父碎块, 调试物体与随之无用户的网格和空子集合
+
+    用户手动放进根集合里的其他物体保持不动
+    root 资产根集合
+    返回 删除的物体数
+    """
+    objects = owned_objects(root)
+    datas = {}
+    for obj in objects:
+        if obj.data is not None:
+            datas[obj.data] = None
+    if objects:
+        bpy.data.batch_remove(objects)
+    orphans = [data for data in datas if data.users == 0]
+    if orphans:
+        bpy.data.batch_remove(orphans)
+    # 按后序删掉因移除碎块而变空的子集合
+    for child in _descendant_collections(root):
+        if not child.objects and not child.children:
+            bpy.data.collections.remove(child)
+    return len(objects)
+
+
+def destroy_asset(context, root, *, keep_recipes=True):
+    """彻底拆除破碎资产: 删除全部碎块与根集合, 清理剩余引用并恢复源物体可见性
+
+    调用方应先按阶段逆序清完下游 (export -> rig -> simulation -> physics)
+    context Blender 上下文
+    root 资产根集合
+    keep_recipes 为真且源物体仍存在时, 把资产上记录的阶段配方保存到源物体以便一键重建
+    返回 (删除的碎块物体数, 源物体或 None)
+    """
+    source = source_of(root)
+    state = source_state_of(root)
+    recipes = all_recipes(root)
+    real_sources = source_objects_of(root)
+    # 防御性清理可能残留的导出集合与模拟动作引用
+    discard_rig(root)
+    removed = remove_asset_contents(root)
+    # 清除资产根集合本身 (若用户没有额外放入其他物体则直接删除集合)
+    if not root.objects and not root.children:
+        bpy.data.collections.remove(root)
+    else:
+        for key in (
+            shards.ASSET_MARK,
+            FORMAT_MARK,
+            SOURCE_REF_MARK,
+            SOURCE_STATE_MARK,
+            RECIPES_MARK,
+            shards.SOURCE_MARK,
+            GAP_MARK,
+            HOLLOW_MARK,
+            PHYSICS_MARK,
+            PHYSICS_REV_MARK,
+            SIM_MARK,
+            SIM_ACTION_MARK,
+            RIG_MARK,
+            RIG_COLLECTION_MARK,
+            EXPORT_MARK,
+        ):
+            root.pop(key, None)
+    prune_runs(context.scene)
+    # 多物体部件模式按各原始成员的快照逐一恢复; 单源模式按根快照恢复
+    members = (state or {}).get("members")
+    if isinstance(members, list) and members:
+        state_by_name = {item["name"]: item for item in members if item.get("name")}
+        for obj in real_sources:
+            restore_source_visibility(context, obj, state_by_name.get(obj.name))
+            if keep_recipes and recipes:
+                set_all_recipes(obj, recipes)
+    elif real_sources:
+        restore_source_visibility(context, real_sources[0], state)
+        if keep_recipes and recipes:
+            set_all_recipes(real_sources[0], recipes)
+    return removed, (
+        real_sources[0]
+        if real_sources
+        else (source if source in bpy.data.objects.values() else None)
+    )
 
 
 def export_record(root):
@@ -585,6 +857,14 @@ def set_export_record(root, record):
     record 记录字典
     """
     root[EXPORT_MARK] = record
+
+
+def clear_export_record(root):
+    """清除资产的导出记录 (不删磁盘上的 FBX 文件)
+
+    root 资产根集合
+    """
+    root.pop(EXPORT_MARK, None)
 
 
 def owned(item, asset_id, stage):
@@ -646,7 +926,6 @@ def prune_runs(scene):
     scene 场景
     """
     used = set()
-    # 遍历全部资产根集合, 收集它们引用的会话标识
     for roots in roots_by_id().values():
         for root in roots:
             record = sim_record(root)

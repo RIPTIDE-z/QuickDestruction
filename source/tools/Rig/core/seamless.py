@@ -15,10 +15,10 @@ from mathutils.bvhtree import BVHTree
 
 from ....common import asset
 from ....common.blender_context import evaluated_mesh, mesh_edit
-from ....common.created_data import CreatedData
 from ....common.geometry import is_not_closed
 from ....common.hollow import reversed_faces
 from ....common.shards import INTERIOR_ATTRIBUTE
+from ....common.transaction import ObjectLedger
 from ..errors import RigError
 from . import merge
 
@@ -370,7 +370,7 @@ def build_base(context, root, items, base, tracker):
     name = root.name
     chosen = set(base)
     others = [ordinal for ordinal in range(len(items)) if ordinal not in chosen]
-    temp = CreatedData()
+    temp = ObjectLedger()
     result = None
     try:
         source = _Source(context, source_object, temp, asset.hollow_of(root))

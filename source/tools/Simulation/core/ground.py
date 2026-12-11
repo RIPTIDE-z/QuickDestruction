@@ -12,7 +12,7 @@ import bpy
 from mathutils import Vector
 
 from ....common import asset, rigidbody
-from ....common.created_data import CreatedData, WriteLog, run_all
+from ....common.transaction import StageTransaction
 from ..constants import GROUND_EXTENT_RATIO, GROUND_MIN_HALF, GROUND_NAME, GROUND_THICKNESS
 from ..errors import SimulationError
 
@@ -127,31 +127,23 @@ def add_ground(context, roots):
     center_x, center_y, top, half, thickness = _layout(points, rigidbody.unit_scale(context.scene))
     # 盒子中心在顶面之下半个厚度处, 顶面刚好与资产最低点齐平
     location = (center_x, center_y, top - thickness / 2.0)
-    tracker, log = CreatedData(), WriteLog()
-    old_mesh = None
-    try:
-        world, created_world = rigidbody.ensure_world(context, tracker)
+    with StageTransaction() as tx:
+        world, created_world = rigidbody.ensure_world(context, tx.ledger)
         if created_world:
-            log.add(lambda: rigidbody.remove_world(context))
-        mesh = _box_mesh(tracker, half, thickness)
+            tx.mutations.add(lambda: rigidbody.remove_world(context))
+        mesh = _box_mesh(tx.ledger, half, thickness)
         ground = rigidbody.ground_of(context.scene)
         created = ground is None
         # 没有地面就新建; 已有则换上新网格重新对齐, 保留用户在刚体上调过的其他设置
         if created:
-            ground = _new_ground(context, world, tracker, mesh)
+            ground = _new_ground(context, world, tx.ledger, mesh)
         else:
             old_mesh = ground.data
-            log.set(ground, "data", mesh)
-            # 地面可能被用户移出过刚体世界, 重新对齐时一并放回
+            tx.mutations.set(ground, "data", mesh)
             rigidbody.link(world, [ground])
-        log.set(ground, "location", location)
-        log.set(ground, "rotation_euler", (0.0, 0.0, 0.0))
-        log.set(ground, "scale", (1.0, 1.0, 1.0))
-    except Exception:
-        # 撤回本次改动并回收新建的数据
-        run_all((log.undo, tracker.rollback))
-        raise
-    # 旧网格没有使用者了才删, 提交之后再做, 失败撤回时它还在
-    if old_mesh is not None and old_mesh.users == 0:
-        bpy.data.meshes.remove(old_mesh)
+            tx.retire(lambda m=old_mesh: bpy.data.meshes.remove(m) if m.users == 0 else None)
+        tx.mutations.set(ground, "location", location)
+        tx.mutations.set(ground, "rotation_euler", (0.0, 0.0, 0.0))
+        tx.mutations.set(ground, "scale", (1.0, 1.0, 1.0))
+        tx.commit()
     return GroundResult(ground, created, top, 2.0 * half, thickness)

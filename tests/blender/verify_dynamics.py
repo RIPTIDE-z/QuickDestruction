@@ -46,6 +46,7 @@ from harness import check, cube, reset, seeds, volume
 
 from source import registration
 from source.common import asset, busy, drivers
+from source.common import busy as sim_task
 from source.common.status import (
     CURRENT,
     NONE,
@@ -73,7 +74,6 @@ from source.tools.Simulation.api import reset as reset_simulation
 from source.tools.Simulation.core import ground as sim_ground_module
 from source.tools.Simulation.core import keys as sim_keys
 from source.tools.Simulation.core import session as sim_session
-from source.tools.Simulation.core import task as sim_task
 from source.tools.Simulation.settings import SCHEMA as SIM_SCHEMA
 
 # 子物体顶点做种子, 关闭扰动, 保证碎块数确定
@@ -247,7 +247,7 @@ def case_physics_remove_and_rest():
     remaining = asset.shards_of(root)
     check("移除后没有刚体", not any(shard.rigid_body for shard in remaining))
     check("移除后状态为未完成", physics_status(root).state == NONE)
-    check("移除后原点与静止姿态保留", asset.rest_matrix(remaining[0]) is not None)
+    check("移除后无损清除静止姿态", asset.rest_matrix(remaining[0]) is None)
 
 
 def case_material_link():

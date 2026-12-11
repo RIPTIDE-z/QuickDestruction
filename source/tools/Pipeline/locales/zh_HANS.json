@@ -1,0 +1,42 @@
+{
+  "locale": "zh_HANS",
+  "interface": {
+    "Destruction Pipeline": "破坏管线",
+    "Update Pipeline": "更新管线",
+    "Rollback Stage": "回退阶段",
+    "Rollback To": "回退到",
+    "Target Stage": "目标阶段",
+    "Fracture": "破碎",
+    "Physics": "物理",
+    "Simulation": "模拟",
+    "Rig": "绑定",
+    "Export": "导出",
+    "Purge Data": "彻底清除数据",
+    "Revert to Source": "还原到源物体",
+    "Clear Rig (Keep Simulation)": "清除绑定（保留模拟）",
+    "Reset Simulation (Keep Physics)": "复位模拟（保留物理）",
+    "Remove Physics (Keep Shards)": "移除物理（保留碎块）",
+    "Revert to Source (Remove Shards)": "还原到源物体（移除碎块）",
+    "Select a fractured asset or a source mesh with saved recipes": "请选中破碎资产或带有历史配方的源网格",
+    "Select a fractured asset or a source with recipes": "请选中破碎资产或保留了历史配方的源物体",
+    "Task running, press Esc to cancel": "任务运行中，按 Esc 取消",
+    "Updated {assets} assets across {stages} stages": "已更新 {assets} 个资产，共执行 {stages} 个阶段",
+    "Updating pipeline ({done}/{total}), press Esc to cancel": "正在更新管线（{done}/{total}），按 Esc 取消",
+    "Pipeline update cancelled; the scene was restored": "已取消管线更新，场景已恢复",
+    "Reverted {count} assets to their source objects": "已将 {count} 个资产还原到源物体",
+    "Rolled back {count} assets, cleared {stages} stages": "已回退 {count} 个资产，清理了 {stages} 个阶段",
+    "Nothing to purge on the selected objects": "所选物体上没有可清除的插件数据",
+    "Purged {assets} assets and {sources} source recipes": "已清除 {assets} 个资产和 {sources} 份源物体配方",
+    "{name}: {count} shards": "{name}：{count} 块碎块",
+    "{count} assets selected": "已选中 {count} 个资产",
+    "{count} source objects with saved recipes": "已选中 {count} 个带历史配方的源物体"
+  },
+  "tooltips": {
+    "Overview of all destruction stages with one-click update, cascade rollback and source restore": "总览全部破坏阶段状态，支持一键更新、级联回退与还原源物体",
+    "Run outdated or pending stages in order using saved recipes, or rebuild selected source objects from their saved recipes; press Esc to cancel": "按保存的配方依次重跑过期或待执行阶段，或对带配方的源物体一键重建；按 Esc 可取消",
+    "Cleanly roll back the selected assets to an earlier stage and clear all downstream stages": "将选中资产回退到指定前置阶段，并逆序清理全部下游产物",
+    "Pipeline stage to roll back to": "要回退到的管线阶段",
+    "Choose a pipeline stage to roll back to": "选择要回退到的管线阶段",
+    "Remove all fractured assets and clear saved plugin recipes from their source objects": "拆除选中资产并清除源物体上保存的全部插件配方数据"
+  }
+}

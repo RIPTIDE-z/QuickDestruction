@@ -163,5 +163,5 @@ def test_import_resolution():
     path = SOURCE / "tools" / "MeshFracture" / "core" / "pipeline.py"
     modules = imported_modules(path, ast.parse(path.read_text(encoding="utf-8")))
     LOG.info("pipeline imports %s", modules)
-    assert "source.common.created_data" in modules
+    assert "source.common.transaction" in modules
     assert "source.tools.MeshFracture.core" in modules

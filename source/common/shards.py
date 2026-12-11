@@ -16,6 +16,8 @@ PARENT_MARK = "_qd_parent"
 ASSET_MARK = "_qd_asset"
 # 静止姿态: 首次应用物理时记录的世界矩阵, 按行展开的 16 个浮点数
 REST_MARK = "_qd_rest"
+# 物理质心原点平移累计值: 局部坐标 [dx, dy, dz], 移除物理时据此无损还原网格原点与物体矩阵
+ORIGIN_SHIFT_MARK = "_qd_origin_shift"
 # 手动固定标记: 为真时碎块在模拟中始终锚定不动, 作为被动刚体参与碰撞
 PINNED_MARK = "_qd_pinned"
 # 碎块网格上的断面面属性: 布尔型, 面域, 为真的面是切割时新生成的内部断面; 下游据此给断面铺 UV 与材质
@@ -120,6 +122,46 @@ def clear_rest(shard):
     shard 碎块物体, 没有记录时什么也不做
     """
     shard.pop(REST_MARK, None)
+
+
+def origin_shift_of(shard):
+    """碎块因应用物理质心原点而累计的局部平移向量
+
+    shard 碎块物体
+    返回 (dx, dy, dz) 三元浮点元组; 没有移动过原点时为 None
+    """
+    values = shard.get(ORIGIN_SHIFT_MARK)
+    return tuple(float(value) for value in values) if values is not None else None
+
+
+def set_origin_shift(shard, values):
+    """写入碎块的累计原点平移向量
+
+    shard 碎块物体
+    values 长度为 3 的数值序列
+    """
+    shard[ORIGIN_SHIFT_MARK] = [float(value) for value in values]
+
+
+def add_origin_shift(shard, delta):
+    """累加一次质心原点平移向量
+
+    shard 碎块物体
+    delta 本次平移的局部向量 (dx, dy, dz)
+    返回 累加前的旧向量 (没有记录时为 None)
+    """
+    previous = origin_shift_of(shard)
+    base = (0.0, 0.0, 0.0) if previous is None else previous
+    set_origin_shift(shard, [base[i] + float(delta[i]) for i in range(3)])
+    return previous
+
+
+def clear_origin_shift(shard):
+    """移除碎块的质心原点平移记录
+
+    shard 碎块物体
+    """
+    shard.pop(ORIGIN_SHIFT_MARK, None)
 
 
 def is_pinned(shard):

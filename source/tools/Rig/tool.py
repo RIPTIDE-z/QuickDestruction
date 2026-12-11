@@ -1,17 +1,37 @@
-"""工具声明 - 绑定构建的 ToolSpec, 参数组与预设界面由注册层按它生成"""
+"""工具声明 - 绑定构建的 ToolSpec 与 Stage 4 (rig) 声明"""
 
 from pathlib import Path
 
-from ...framework.contract import ToolSpec
+from ...common.status import rig_status
+from ...framework.contract import StageSpec, ToolSpec
+from ...framework.pipeline import STAGE_RIG
+from .api import build_rig_steps, clear_rig_unlocked
 from .constants import TOOL_ID
-from .interaction import SUBPANELS, QD_RIG_OT_build, QD_RIG_OT_check, QD_RIG_PT_main
+from .interaction import (
+    SUBPANELS,
+    QD_RIG_OT_build,
+    QD_RIG_OT_check,
+    QD_RIG_OT_clear,
+    QD_RIG_PT_main,
+)
 from .settings import SCHEMA
 
-# 工具声明: 类的顺序即注册顺序, 也是侧栏里面板的上下顺序; 主面板在前, 子面板跟在后面
+STAGE = StageSpec(
+    stage_id=STAGE_RIG,
+    order=4,
+    label="Rig",
+    tool_id=TOOL_ID,
+    schema=SCHEMA,
+    run_steps=build_rig_steps,
+    clear=clear_rig_unlocked,
+    status=rig_status,
+)
+
 TOOL = ToolSpec(
     tool_id=TOOL_ID,
     locales=Path(__file__).with_name("locales"),
-    classes=(QD_RIG_OT_build, QD_RIG_OT_check, QD_RIG_PT_main, *SUBPANELS),
+    classes=(QD_RIG_OT_build, QD_RIG_OT_check, QD_RIG_OT_clear, QD_RIG_PT_main, *SUBPANELS),
     schema=SCHEMA,
     presets=True,
+    stage=STAGE,
 )

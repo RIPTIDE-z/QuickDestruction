@@ -60,7 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 from harness import check, cube, reset, seeds, select, volume
 
-from source.common import asset, created_data
+from source.common import asset, transaction
 from source.common import shards as shard_contract
 from source.common.blender_context import mesh_edit
 from source.common.errors import InvalidParameterError
@@ -890,7 +890,7 @@ def case_cleanup_failures():
                     patch.object(interior, "finish_interior", side_effect=primary)
                 )
                 patches.enter_context(
-                    patch.object(created_data.CreatedData, "rollback", side_effect=secondary)
+                    patch.object(transaction.ObjectLedger, "rollback", side_effect=secondary)
                 )
             try:
                 generate_fragments(context, [source], {**BASE, "recursion": 0})
@@ -908,7 +908,7 @@ def case_cleanup_failures():
 
 def case_created_data_failures():
     """单项回收失败继续其他条目 - 批量失败保留待删记录"""
-    tracker = created_data.CreatedData()
+    tracker = transaction.ObjectLedger()
     items = {name: SimpleNamespace(name=name) for name in ("a", "b")}
     calls, blocked = [], [True]
 
@@ -924,7 +924,7 @@ def case_created_data_failures():
     )
     for item in items.values():
         tracker.track("objects", item)
-    with patch.object(created_data, "bpy", SimpleNamespace(data=data)):
+    with patch.object(transaction, "bpy", SimpleNamespace(data=data)):
         expect_error("单项回收失败明确抛错", RuntimeError, tracker.rollback)
         check("单项失败不阻止其他回收", calls == ["b", "a"] and list(items) == ["b"])
         blocked[0] = False
@@ -933,12 +933,12 @@ def case_created_data_failures():
         check("剩余条目可重试且不会重复删除", not items)
     reset()
     obj = cube("Pending")
-    tracker = created_data.CreatedData()
+    tracker = transaction.ObjectLedger()
     tracker.bury(obj, obj.data)
     fake = SimpleNamespace(
         data=SimpleNamespace(batch_remove=Mock(side_effect=RuntimeError("injected batch")))
     )
-    with patch.object(created_data, "bpy", fake):
+    with patch.object(transaction, "bpy", fake):
         expect_error("批量删除失败明确抛错", RuntimeError, tracker.flush)
         check("失败后仍保留待删记录", len(tracker.graveyard) == 2)
     tracker.flush()
@@ -1376,11 +1376,13 @@ def case_asset_identity():
     source = cube("Src")
     seeds(source, 6, 0.9, 3)
     first = cut([source], {}, "Out")
-    second = cut([source], {}, "Out")
+    second = generate_fragments(
+        bpy.context, [source], {"collection_name": "Out"}, replace_existing=False
+    )
     root_a, root_b = first.source_to_asset[source], second.source_to_asset[source]
-    check("同一源切两次得到两个资产", asset.shards_of(root_a) != asset.shards_of(root_b))
+    check("创建变体得到两个资产", asset.shards_of(root_a) != asset.shards_of(root_b))
     check("两个资产的标识不同", root_a["_qd_asset"] != root_b["_qd_asset"])
-    check("清单格式版本为 1", root_a.get(asset.FORMAT_MARK) == asset.FORMAT)
+    check("清单格式版本匹配当前资产格式", root_a.get(asset.FORMAT_MARK) == asset.FORMAT)
     check("源物体引用指向源物体", asset.source_of(root_a) == source)
     check("切割间隙等于 2 倍切面内缩量", abs(asset.gap_of(root_a) - 2 * 0.001) < 1e-9)
     shard = first.shards[0]

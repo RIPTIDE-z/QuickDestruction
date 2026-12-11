@@ -13,8 +13,8 @@ import bpy
 from mathutils import Matrix
 
 from ....common import asset
-from ....common.created_data import WriteLog
 from ....common.names import material_names
+from ....common.transaction import MutationLog
 from ..constants import (
     ANIM_RANGE_BREAK,
     ANIM_RANGE_FULL,
@@ -425,7 +425,7 @@ def _write_take(context, take, meshes, values):
     if armature.animation_data is None or armature.animation_data.action is None:
         raise ExportError(ACTION_MISSING_MESSAGE, name=armature.name)
     _select(context, [armature, *members], armature)
-    log = WriteLog()
+    log = MutationLog()
     try:
         _take_node_name(armature, log)
         first, last = take.frames

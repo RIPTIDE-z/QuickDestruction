@@ -19,7 +19,7 @@ from mathutils.kdtree import KDTree
 
 from ....common import shards
 from ....common.blender_context import evaluated_mesh, mesh_edit
-from ....common.created_data import CreatedData, run_all
+from ....common.transaction import ObjectLedger, run_all
 from ..errors import MeshFractureError
 from . import cleanup, interior, materials, shard_objects
 from .naming import NamingPlan
@@ -809,7 +809,7 @@ def run(context, sources, settings):
     for obj in meshes:
         # 材质槽编号 0 总是合法, 其余要么是已有的槽, 要么是最后一个槽之后那个自动新建的断面材质槽
         materials.check_slot(obj, settings.material_index)
-    tracker, temp = CreatedData(), CreatedData()
+    tracker, temp = ObjectLedger(), ObjectLedger()
     try:
         depsgraph = context.evaluated_depsgraph_get()
         # 先完成全部源物体的分组, 有一个失败就不会留下半成品

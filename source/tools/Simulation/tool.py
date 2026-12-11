@@ -1,9 +1,13 @@
-"""工具声明 - 模拟烘焙的 ToolSpec, 参数组与预设界面由注册层按它生成"""
+"""工具声明 - 模拟烘焙的 ToolSpec 与 Stage 3 (simulation) 声明"""
 
 from pathlib import Path
 
-from ...framework.contract import ToolSpec
+from ...common.status import simulation_status
+from ...framework.contract import StageSpec, ToolSpec
+from ...framework.pipeline import STAGE_SIMULATION
+from .api import bake_steps
 from .constants import TOOL_ID
+from .core.reset import reset as _reset_unlocked
 from .interaction import (
     SUBPANELS,
     QD_SIMULATION_OT_add_ground,
@@ -13,7 +17,19 @@ from .interaction import (
 )
 from .settings import SCHEMA
 
-# 工具声明: 类的顺序即注册顺序, 也是侧栏里面板的上下顺序; 主面板在前, 子面板按分组顺序跟在后面
+STAGE = StageSpec(
+    stage_id=STAGE_SIMULATION,
+    order=3,
+    label="Simulation",
+    tool_id=TOOL_ID,
+    schema=SCHEMA,
+    run_steps=bake_steps,
+    clear=_reset_unlocked,
+    status=simulation_status,
+    # 模拟阶段要求多资产在同一刚体世界里协同碰撞, 不按配方拆批
+    shared_run=True,
+)
+
 TOOL = ToolSpec(
     tool_id=TOOL_ID,
     locales=Path(__file__).with_name("locales"),
@@ -26,4 +42,5 @@ TOOL = ToolSpec(
     ),
     schema=SCHEMA,
     presets=True,
+    stage=STAGE,
 )

@@ -32,14 +32,11 @@
 
 开发期由 `tests/unit/test_locales.py` 做严格校验（随 `pytest` 运行）：
 
-- **结构检查**：禁止重复键，顶层仅允许 `locale`、`interface`、`tooltips` 三项，`locale` 与文件名一致，译文非空，占位符匹配，且跨模块 `tooltips` 无冲突。
-- **覆盖与陈旧检查**：通过导入 `settings.SCHEMA`、`settings.OBJECT_SCHEMAS` 及 AST 扫描源码提取所有待翻译文字（含 `bl_label`、`bl_description`、字面量 `text=`、`tr`/`tr_report` 字面量消息、`DomainError` 子类消息、模块级 `*_MESSAGE` 常量、`ParamGroup` 标题及 `*Property` 的 `name`/`description`）。缺少译文或存在代码不再使用的陈旧键都会报错。
-- **写法约束**：
-  - 布局调用中的字面量 `text=` 必须显式传 `text_ctxt`，或设 `translate=False`；
-  - `tr` 与 `tr_report` 第一个参数必须传模块常量 `CONTEXT`；
-  - 带 `bl_label` 的类必须同时声明 `bl_description`，防止 Blender 将中文文档字符串当作悬停提示。
+- 结构检查：禁止重复键，顶层仅允许 `locale`、`interface`、`tooltips` 三项，`locale` 与文件名一致，译文非空，占位符匹配，且跨模块 `tooltips` 无冲突。
+- 覆盖与陈旧检查：导入 `settings.SCHEMA`、`settings.OBJECT_SCHEMAS` 并通过 AST 扫描源码提取所有待翻译文字（含 `bl_label`、`bl_description`、字面量 `text=`、`tr`/`tr_report` 字面量消息、`DomainError` 子类消息、模块级 `*_MESSAGE` 常量、`ParamGroup` 标题及 `*Property` 的 `name`/`description`），缺少译文或残留不再使用的陈旧键均报错。
+- 写法约束：布局调用中的字面量 `text=` 必须显式传 `text_ctxt` 或设 `translate=False`；`tr` 与 `tr_report` 第一个参数必须传模块常量 `CONTEXT`；带 `bl_label` 的类必须同时声明 `bl_description`，避免 Blender 把中文文档字符串当成悬停提示。
 
 ## 日常维护
 
-- **新增语言**：为框架与每个工具各复制一份 JSON，更新文件名、`locale` 与译文。
-- **新增界面文字**：界面文字调用 `tr(CONTEXT, message, **values)`，报告文字调用 `tr_report(CONTEXT, message, **values)`（遵守 Blender 独立的“翻译报告”开关）；改完后运行 `pytest` 按缺失列表补齐译文即可。
+- 新增语言：为框架与每个工具各复制一份 JSON，更新文件名、`locale` 与译文。
+- 新增界面文字：界面文字调用 `tr(CONTEXT, message, **values)`，报告文字调用 `tr_report(CONTEXT, message, **values)`（遵守 Blender 独立的“翻译报告”开关）；改完后运行 `pytest` 按缺失列表补齐译文。

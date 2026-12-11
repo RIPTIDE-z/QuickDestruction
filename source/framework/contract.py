@@ -1,5 +1,10 @@
-"""工具契约 - ToolSpec 描述一个子工具, 只有 tool_id 是身份, 场景字段与翻译上下文都由它派生"""
+"""工具契约 - ToolSpec 描述一个子工具, StageSpec 描述一个管线阶段
 
+只有 tool_id 是身份, 场景字段与翻译上下文都由它派生
+管线调度层经由 StageSpec 统一驱动各阶段的执行, 清理, 配方同步与状态判定, 工具之间不互相导入
+"""
+
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,8 +44,34 @@ class Attachment:
 
 
 @dataclass(frozen=True)
+class StageSpec:
+    """一个破坏管线阶段的声明 - 由工具提供, 注册层登记到 framework.pipeline"""
+
+    # 阶段唯一标识: "fracture" | "physics" | "simulation" | "rig" | "export"
+    stage_id: str
+    # 阶段顺序号, 从 1 开始单调递增, 决定前置依赖与回退逆序
+    order: int
+    # 阶段显示名称 (英文原键, 按框架上下文翻译)
+    label: str
+    # 所属工具标识, 用来读写场景参数组与翻译上下文
+    tool_id: str
+    # 参数规格, 兼作配方读写与差异比对依据
+    schema: Schema
+    # 执行本阶段的生成器函数 (context, roots, config) -> Generator[Progress, None, Any]
+    run_steps: Callable
+    # 清理本阶段产物的函数 (context, roots) -> int
+    clear: Callable
+    # 状态判定函数 (root, scene) -> Status
+    status: Callable
+    # 一键更新管线时是否自动包含本阶段 (导出会写磁盘, 默认不自动包含)
+    auto_update: bool = True
+    # 为真时多资产必须合并到同一批次协同运行 (如刚体模拟), 否则按各自配方分组运行
+    shared_run: bool = False
+
+
+@dataclass(frozen=True)
 class ToolSpec:
-    """一个子工具的声明 - 注册层据此生成参数组, 登记预设与翻译, 并注册交互类"""
+    """一个子工具的声明 - 注册层据此生成参数组, 登记预设, 翻译与管线阶段, 并注册交互类"""
 
     # 唯一身份: 小写下划线命名, 同时是场景参数组的字段名与预设子目录名
     tool_id: str
@@ -54,8 +85,10 @@ class ToolSpec:
     presets: bool = False
     # 挂在其他数据块类型上的参数组, 例如驱动物体的参数
     attachments: tuple = ()
-    # 注册时执行, 注销时撤销的钩子: (启动函数, 停止函数) 的元组, 例如视口绘制回调; 两者都不带参数
+    # 注册时执行, 注销时撤销的钩子: (启动函数, 停止函数) 的元组
     hooks: tuple = ()
+    # 管线阶段声明; 非线性阶段工具 (例如 Drivers, Pipeline) 为 None
+    stage: StageSpec | None = None
 
     @property
     def context(self):

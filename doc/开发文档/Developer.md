@@ -17,7 +17,7 @@ uv run ruff check .
 uv run ruff format .
 ```
 
-若第 3 步仍有需要手动修复的告警，修复后重复检查直到全部通过。ruff 配置包含圈复杂度上限 10 与函数参数个数上限 8。
+第 3 步仍有需要手动修复的告警时，修复后重复检查直到全部通过。ruff 配置包含圈复杂度上限 10 与函数参数个数上限 8。
 
 ## 注释规范
 
@@ -54,7 +54,7 @@ $blender = 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
 uv run python scripts/run_tests.py $blender
 ```
 
-若本机 `uv run` 触发 trampoline 异常，改用虚拟环境解释器直接执行：
+本机 `uv run` 触发 trampoline 异常时，改用虚拟环境解释器直接执行：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/run_tests.py $blender
@@ -70,13 +70,14 @@ uv run python scripts/run_tests.py $blender
 
 | 测试 | 运行方式 | 覆盖内容 |
 | --- | --- | --- |
-| `tests/unit` | pytest，脱离 Blender | 参数规格与默认值、预设信封、语言文件覆盖与规范、材料/引擎联动、细分预算分配、碎块标记、冲量模型与驱动契约、弹道计算、分层与 `_qd_` 键守卫 |
+| `tests/unit` | pytest，脱离 Blender | 参数规格与默认值、预设信封、语言文件覆盖与规范、材料/引擎联动、细分预算分配、碎块标记（含原点偏移）、冲量模型与驱动契约、弹道计算、分层与 `_qd_` 键守卫 |
 | `verify_fracture.py` | 后台 Blender | 体积守恒、可复现、断面收尾、命名与集合、回滚、输入边界、重设原点、保留父块、种子上限、孤岛拆分、面合并、材质数据层、布尔策略、隔离、分批切割与资产身份 |
 | `verify_inputs.py` | 后台 Blender | 源网格体检（不封闭与自相交）与各类切割种子来源及回退 |
 | `verify_operator.py` | 后台 Blender | 生成算子、预设读写删、插件注册回滚、挂载参数组与注销重试 |
 | `verify_dynamics.py` | 后台 Blender | 预设地面、物理应用与撤回、材料联动、驱动与交接精度、冻结与锚定、旋涡/区域/曲线/弹道/质量响应、子步建议、起动受阻、途中再交接、多资产会话与环境刚体、取消与失败回滚、过期原因、复位与守卫、确定性与保存重开 |
 | `verify_export.py` | 后台 Blender | 绑定守恒、全帧蒙皮一致、命名与集合、动静分类、骨骼拆分、断面盒投影 UV、校验回滚、过期状态、FBX 导出与重导入逐帧顶点比对 |
 | `verify_uv_split.py` | 后台 Blender | 合成薄壳 UV 岛配对、同心环侧壁、衬里与双面过滤、三层选择、缺口告警、编辑模式失败恢复、耗时、侧壁条带 UV 展开与盒投影跳过 |
+| `verify_pipeline.py` | 后台 Blender | 统一管线与事务闭环：非均匀缩放旋转无损原点还原、复合碰撞体子块补偿、1:1 原地重切与故障保护、多物体 `PARTS` 代理回收与全源物体恢复、多资产独立配方与存盘重开一键重建、运行锁与中途取消回滚、通用 `qd.load_recipe` 与算子接线 |
 | `verify_ui_draw.py` | 真实窗口（不加 `-b`，需 `--enable-event-simulate`） | 全部面板/子面板/弹出面板真实绘制、按页切换工具逐页绘制、绘制期写 ID 拒绝、源网格问题弹窗、模态烘焙启停与锁释放、计划预览真实绘制、按 Esc / 载入文件 / 停用插件时的撤回与资源释放 |
 
 - 单元测试只导入不依赖 Blender 的模块（虚拟环境虽装了类型桩，不能以 `import bpy` 成功作为脱离 Blender 的依据）。
@@ -85,7 +86,7 @@ uv run python scripts/run_tests.py $blender
 
 ## 测速
 
-`scripts/bench_pipeline.py` 是开发期性能回归辅助脚本，在后台 Blender 中按指定碎块规模跑完“切割 → 应用物理 → 爆炸驱动 → 烘焙 60 帧”并打印各阶段耗时：
+`scripts/bench_pipeline.py` 在后台 Blender 中按指定碎块规模跑完“切割 -> 应用物理 -> 爆炸驱动 -> 烘焙 60 帧”并打印各阶段耗时：
 
 ```powershell
 & $blender -b --factory-startup --python-exit-code 1 --python scripts\bench_pipeline.py -- 100 300 1000

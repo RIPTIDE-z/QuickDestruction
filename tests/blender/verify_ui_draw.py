@@ -50,12 +50,12 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from source import registration  # noqa: E402
 from source.common import asset, drivers  # noqa: E402
+from source.common import busy as task  # noqa: E402
 from source.common.status import CURRENT, simulation_status  # noqa: E402
 from source.framework import preset_files, presets  # noqa: E402
 from source.tools.Drivers.api import add_driver  # noqa: E402
 from source.tools.MeshFracture.api import generate_fragments  # noqa: E402
 from source.tools.Physics.api import apply_physics  # noqa: E402
-from source.tools.Simulation.core import task  # noqa: E402
 
 # 隔离的预设目录: 预设菜单要有预设才会绘制列表分支, 这里不碰用户目录
 PRESET_ROOT = REPO_ROOT / "tmp" / "output_tmp" / "ui_draw_preset"

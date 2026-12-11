@@ -1,0 +1,262 @@
+"""交互层 - 顶部资产管线总览面板, 一键更新/按配方重建, 级联回退菜单与彻底清除算子"""
+
+from typing import ClassVar
+
+from bpy.props import StringProperty
+from bpy.types import Menu, Operator, Panel
+
+from ...common import asset, busy
+from ...common.translate import tr, tr_report
+from ...framework import pipeline
+from ...framework.longtask import LongTaskOperator
+from ...framework.operators import ToolOperator
+from ...framework.ui import (
+    ToolPanel,
+    draw_stage_status,
+    picked_objects,
+    primary_button,
+    selected_assets,
+)
+from .constants import CONTEXT, TOOL_ID
+
+
+def _recipe_sources(context):
+    """从当前选中物体里找出尚未破碎但保留了历史配方的网格源物体
+
+    context Blender 上下文
+    返回 源物体列表
+    """
+    found = []
+    seen = set()
+    for obj in picked_objects(context):
+        if obj is None or obj.type != "MESH" or obj.name in seen:
+            continue
+        if asset.all_recipes(obj):
+            seen.add(obj.name)
+            found.append(obj)
+    return found
+
+
+class QD_PIPELINE_OT_update(LongTaskOperator, Operator):
+    """按资产已保存配方顺序自动更新全部过期阶段, 或对已还原的源物体一键按配方重建"""
+
+    bl_idname = "qd_pipeline.update"
+    bl_label = "Update Pipeline"
+    bl_description = (
+        "Run outdated or pending stages in order using saved recipes, or rebuild selected "
+        "source objects from their saved recipes; press Esc to cancel"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def begin(self, context):
+        """选中破碎资产时自动更新过期阶段; 选中带配方的源物体时从源物体按配方重建"""
+        roots, _reason = selected_assets(context)
+        if roots:
+            return pipeline.update_pipeline_steps(context, roots)
+        sources = _recipe_sources(context)
+        if sources:
+            return pipeline.rebuild_from_source_steps(context, sources)
+        raise pipeline.PipelineError("Select a fractured asset or a source mesh with saved recipes")
+
+    def report_text(self, result):
+        """更新完成后的汇总报告"""
+        return tr_report(
+            CONTEXT,
+            "Updated {assets} assets across {stages} stages",
+            assets=result.assets,
+            stages=len(result.executed_stages),
+        )
+
+    def progress_text(self, progress):
+        """状态栏进度提示"""
+        return tr(
+            CONTEXT,
+            "Updating pipeline ({done}/{total}), press Esc to cancel",
+            done=progress.done,
+            total=progress.total,
+        )
+
+    def cancelled_text(self):
+        """取消后的报告"""
+        return tr_report(CONTEXT, "Pipeline update cancelled; the scene was restored")
+
+
+class QD_PIPELINE_OT_rollback(ToolOperator, Operator):
+    """按阶段顺序逆序级联回退到指定目标阶段"""
+
+    bl_idname = "qd_pipeline.rollback"
+    bl_label = "Rollback Stage"
+    bl_description = (
+        "Cleanly roll back the selected assets to an earlier stage and clear all downstream stages"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    __annotations__ = {
+        # 回退目标阶段标识: source | fracture | physics | simulation
+        "target": StringProperty(
+            name="Target Stage",
+            description="Pipeline stage to roll back to",
+            default=pipeline.STAGE_SOURCE,
+            options={"HIDDEN", "SKIP_SAVE"},
+        ),
+    }
+
+    def run(self, context):
+        """解析选中资产并执行级联回退"""
+        roots = asset.resolve(picked_objects(context))
+        result = pipeline.rollback_to(context, roots, self.target)
+        if self.target == pipeline.STAGE_SOURCE:
+            return tr_report(
+                CONTEXT,
+                "Reverted {count} assets to their source objects",
+                count=len(roots),
+            )
+        return tr_report(
+            CONTEXT,
+            "Rolled back {count} assets, cleared {stages} stages",
+            count=len(roots),
+            stages=len(result.cleared_stages),
+        )
+
+
+class QD_PIPELINE_MT_rollback(Menu):
+    """级联回退目标菜单: 从清除绑定一路到还原源物体"""
+
+    bl_idname = "QD_PIPELINE_MT_rollback"
+    bl_label = "Rollback To"
+    bl_description = "Choose a pipeline stage to roll back to"
+    bl_translation_context = CONTEXT
+
+    def draw(self, _context):
+        """按回退深度由浅到深列出目标阶段"""
+        layout = self.layout
+        items = (
+            (
+                pipeline.STAGE_SIMULATION,
+                tr(CONTEXT, "Clear Rig (Keep Simulation)"),
+                "ARMATURE_DATA",
+            ),
+            (pipeline.STAGE_PHYSICS, tr(CONTEXT, "Reset Simulation (Keep Physics)"), "LOOP_BACK"),
+            (pipeline.STAGE_FRACTURE, tr(CONTEXT, "Remove Physics (Keep Shards)"), "PHYSICS"),
+            (
+                pipeline.STAGE_SOURCE,
+                tr(CONTEXT, "Revert to Source (Remove Shards)"),
+                "RECOVER_LAST",
+            ),
+        )
+        for target, label, icon in items:
+            op = layout.operator(
+                QD_PIPELINE_OT_rollback.bl_idname,
+                text=label,
+                translate=False,
+                icon=icon,
+            )
+            op.target = target
+
+
+class QD_PIPELINE_OT_purge(ToolOperator, Operator):
+    """彻底拆除选中资产并清除源物体上保存的全部插件配方数据"""
+
+    bl_idname = "qd_pipeline.purge"
+    bl_label = "Purge Data"
+    bl_description = (
+        "Remove all fractured assets and clear saved plugin recipes from their source objects"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """拆除资产并清理源物体配方"""
+        removed_assets, cleaned_sources = pipeline.purge_source_data(
+            context, picked_objects(context)
+        )
+        if not removed_assets and not cleaned_sources:
+            return tr_report(CONTEXT, "Nothing to purge on the selected objects")
+        return tr_report(
+            CONTEXT,
+            "Purged {assets} assets and {sources} source recipes",
+            assets=removed_assets,
+            sources=cleaned_sources,
+        )
+
+
+def _stage_title(stage_id, fallback):
+    """把阶段标识映射成可被 AST 提取并翻译的显示名"""
+    titles = {
+        pipeline.STAGE_FRACTURE: tr(CONTEXT, "Fracture"),
+        pipeline.STAGE_PHYSICS: tr(CONTEXT, "Physics"),
+        pipeline.STAGE_SIMULATION: tr(CONTEXT, "Simulation"),
+        pipeline.STAGE_RIG: tr(CONTEXT, "Rig"),
+        pipeline.STAGE_EXPORT: tr(CONTEXT, "Export"),
+    }
+    return titles.get(stage_id, fallback)
+
+
+def _draw_single_asset(layout, context, root):
+    """单个资产的 5 阶段紧凑状态条"""
+    box = layout.box()
+    for spec, status in pipeline.stage_statuses(root, context.scene):
+        draw_stage_status(box, _stage_title(spec.stage_id, spec.label), status)
+
+
+class QD_PIPELINE_PT_main(ToolPanel, Panel):
+    """顶部资产管线总览面板 - 统一查看阶段状态, 一键更新/重建, 级联回退与还原源物体"""
+
+    bl_label = "Destruction Pipeline"
+    bl_description = (
+        "Overview of all destruction stages with one-click update, cascade rollback and source "
+        "restore"
+    )
+    bl_translation_context = CONTEXT
+    tool_id = TOOL_ID
+
+    def draw(self, context):
+        """绘制目标摘要, 阶段状态条与统一管线操作按钮"""
+        layout = self.layout
+        roots, _reason = selected_assets(context)
+        recipe_sources = [] if roots else _recipe_sources(context)
+        running = busy.busy()
+        if roots:
+            if len(roots) == 1:
+                try:
+                    count = len(asset.shards_of(roots[0]))
+                    title = tr(CONTEXT, "{name}: {count} shards", name=roots[0].name, count=count)
+                except asset.AssetError:
+                    title = roots[0].name
+                layout.label(text=title, translate=False, icon="OUTLINER_COLLECTION")
+                _draw_single_asset(layout, context, roots[0])
+            else:
+                text = tr(CONTEXT, "{count} assets selected", count=len(roots))
+                layout.label(text=text, translate=False, icon="OUTLINER_COLLECTION")
+        elif recipe_sources:
+            text = tr(
+                CONTEXT,
+                "{count} source objects with saved recipes",
+                count=len(recipe_sources),
+            )
+            layout.label(text=text, translate=False, icon="OBJECT_DATA")
+        else:
+            layout.label(
+                text="Select a fractured asset or a source with recipes",
+                text_ctxt=CONTEXT,
+                icon="INFO",
+            )
+        if running:
+            layout.label(text="Task running, press Esc to cancel", text_ctxt=CONTEXT, icon="TIME")
+        can_update = bool(roots or recipe_sources) and not running
+        primary_button(layout, QD_PIPELINE_OT_update.bl_idname, "FILE_REFRESH", can_update)
+        row = layout.row(align=True)
+        row.enabled = bool(roots) and not running
+        row.menu(QD_PIPELINE_MT_rollback.bl_idname, icon="LOOP_BACK")
+        revert = row.operator(
+            QD_PIPELINE_OT_rollback.bl_idname,
+            text="Revert to Source",
+            text_ctxt=CONTEXT,
+            icon="RECOVER_LAST",
+        )
+        revert.target = pipeline.STAGE_SOURCE
+        row = layout.row()
+        row.enabled = bool(roots or recipe_sources) and not running
+        row.operator(QD_PIPELINE_OT_purge.bl_idname, icon="TRASH")

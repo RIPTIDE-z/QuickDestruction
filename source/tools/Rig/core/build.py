@@ -16,10 +16,11 @@ from typing import NamedTuple
 import bpy
 
 from ....common import asset, shards
-from ....common.created_data import CreatedData, WriteLog, run_all
 from ....common.names import material_names
 from ....common.status import CURRENT, simulation_status
+from ....common.transaction import StageTransaction
 from ....common.translate import tr_report
+from ....framework.pipeline import STAGE_RIG
 from ..constants import (
     ACTION_PREFIX,
     BUILDING_PREFIX,
@@ -32,7 +33,7 @@ from ..constants import (
     VERIFY_FRAMES,
 )
 from ..errors import RigError
-from ..settings import BUILD_FIELDS, SWAP
+from ..settings import BUILD_FIELDS, SCHEMA, SWAP
 from . import bones, check, interior, merge, seamless, swap, tracks, transfer
 from .merge import Entry
 from .partition import ROOT_BONE, bone_name, partition
@@ -557,8 +558,10 @@ def _build_one(context, root, values, tracker, log):
     }
     # 校验函数经资产记录找到导出集合, 所以先让记录暂时指向临时集合, 失败时由写前快照恢复
     previous = (asset.rig_record(root), asset.rig_collection(root))
+    previous_recipe = asset.recipe_of(root, STAGE_RIG)
     asset.set_rig_result(root, record, building)
-    log.add(lambda: _restore_rig(root, previous))
+    asset.set_recipe(root, STAGE_RIG, {key: getattr(values, key) for key in SCHEMA.specs})
+    log.add(lambda r=root, prev=previous, rec=previous_recipe: _restore_rig(r, prev, rec))
     frames = check.frame_samples(result["frame_start"], result["frame_end"], VERIFY_FRAMES)
     error, frame = check.verify_skin(context, root, frames)
     if error > check.skin_tolerance(record):
@@ -588,17 +591,24 @@ def _build_one(context, root, values, tracker, log):
     return Pending(root, building, previous[1], rig)
 
 
-def _restore_rig(root, previous):
-    """把资产的绑定记录与导出集合引用恢复成构建前的样子
+def _restore_rig(root, previous, previous_recipe):
+    """把资产的绑定记录, 导出集合引用与配方恢复成构建前的样子
 
     root 资产根集合
     previous (旧记录, 旧导出集合), 旧记录为 None 表示原来没有绑定
+    previous_recipe 旧的绑定阶段配方, 可为 None
     """
     record, collection = previous
     if record is None:
         asset.clear_rig_result(root)
     else:
         asset.set_rig_result(root, record, collection)
+    if previous_recipe is None:
+        recipes = asset.all_recipes(root)
+        recipes.pop(STAGE_RIG, None)
+        asset.set_all_recipes(root, recipes)
+    else:
+        asset.set_recipe(root, STAGE_RIG, previous_recipe)
 
 
 def _yield_names(item, log):
@@ -678,7 +688,7 @@ def _discard_old(pending):
 
 
 def build_steps(context, roots, values):
-    """构建的生成器; 中途失败或关闭时撤回本次全部改动, 旧导出保留
+    """构建的生成器; 中途失败或关闭时由 StageTransaction 撤回全部改动, 旧导出保留
 
     context Blender 上下文
     roots 资产根集合列表
@@ -687,23 +697,14 @@ def build_steps(context, roots, values):
     """
     asset.validate(roots)
     view = context.view_layer
-    # 记下现场: 构建要改选择, 活动物体与当前帧, 结束时无论成败都还原
     selection = [obj for obj in view.objects if obj.select_get()]
     active, frame = view.objects.active, context.scene.frame_current
-    tracker, log = CreatedData(), WriteLog()
-    committed = False
-    try:
+    with StageTransaction() as tx:
+        tx.scratch.add(lambda: _restore_view(context, selection, active, frame))
         pending = []
-        # 先逐个构建并校验, 全部通过后才统一提交: 多资产时一个失败不能让另一个丢掉旧导出
         for root in roots:
-            pending.append((yield from _build_one(context, root, values, tracker, log)))
-        _commit(pending, log)
-        committed = True
-    finally:
-        # 失败或被取消时撤回对记录的改动并回收新建的数据; 成功时只还原现场
-        steps = [] if committed else [log.undo, tracker.rollback]
-        steps.append(lambda: _restore_view(context, selection, active, frame))
-        run_all(steps)
-    # 提交之后才删除旧导出集合: 删除失败只留下过期的旧集合, 不影响已经生效的新绑定
-    _discard_old(pending)
+            pending.append((yield from _build_one(context, root, values, tx.ledger, tx.mutations)))
+        _commit(pending, tx.mutations)
+        tx.retire(lambda items=pending: _discard_old(items))
+        tx.commit()
     return [item.result for item in pending]

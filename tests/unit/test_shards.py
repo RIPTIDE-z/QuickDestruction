@@ -59,3 +59,27 @@ def test_rest_pose_round_trip():
     values = [float(index) for index in range(16)]
     shards.set_rest(shard, values)
     assert shards.rest_of(shard) == tuple(values)
+
+
+def test_origin_shift_accumulates_and_clears():
+    """质心原点平移向量支持多次累加并返回前值, 清除后回到 None"""
+    shard = {}
+    assert shards.origin_shift_of(shard) is None
+    first_prev = shards.add_origin_shift(shard, (1.0, -2.0, 0.5))
+    assert first_prev is None
+    assert shards.origin_shift_of(shard) == (1.0, -2.0, 0.5)
+    second_prev = shards.add_origin_shift(shard, (0.5, 2.0, -1.5))
+    assert second_prev == (1.0, -2.0, 0.5)
+    assert shards.origin_shift_of(shard) == (1.5, 0.0, -1.0)
+    shards.clear_origin_shift(shard)
+    assert shards.origin_shift_of(shard) is None
+
+
+def test_pinned_flag_toggle():
+    """手动固定标记默认关闭, 设置后可开启与清除"""
+    shard = {}
+    assert not shards.is_pinned(shard)
+    shards.set_pinned(shard, True)
+    assert shards.is_pinned(shard)
+    shards.set_pinned(shard, False)
+    assert not shards.is_pinned(shard)
