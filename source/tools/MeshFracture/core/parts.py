@@ -95,7 +95,7 @@ def _split_loose(whole, matrix, labels, count, owner, batch):
         bm 这个连通块的 BMesh, 写出后不再使用
         """
         # 路径只有一层, 网格直接用最终名字
-        mesh = batch.new_mesh(f"{batch.naming.final_name(index + 1)}_mesh")
+        mesh = batch.new_mesh(f"{batch.naming.final_name(index + 1, count)}_mesh")
         bm.to_mesh(mesh)
         for material in whole.materials:
             mesh.materials.append(material)
@@ -172,9 +172,10 @@ def _create_shards(parts, naming, settings):
     """
     batch = naming.first_batch()
     cells = []
+    total = len(parts)
     for number, part in enumerate(parts, 1):
-        # 路径只有一层, 创建时就能确定最终名字, 不必先用临时名再改名; 名字跟随部件自己的物体
-        name = naming.final_name(number, part.owner.name)
+        # 路径只有一层, 创建时就能按总数确定最终平铺名字; 名字跟随部件自己的物体
+        name = naming.final_name(number, total, part.owner.name)
         if part.mesh.name != f"{name}_mesh":
             part.mesh.name = f"{name}_mesh"
         # 断面材质索引指向最后一个槽之后时, 碎块多一个断面材质槽, 与切割一致

@@ -16,7 +16,7 @@ import bpy
 from ...common import asset, busy, shards
 from ...common.blender_context import preserve_selection
 from ...framework import pipeline
-from .core import diagnosis, parts, uv_split
+from .core import diagnosis, edit, naming, parts, uv_split
 from .core.pipeline import run as _run_cut
 from .errors import MeshFractureError
 from .settings import SCHEMA
@@ -417,3 +417,105 @@ def make_asset_unique(obj):
         raise MeshFractureError("The active object is not part of a duplicated asset")
     asset.make_unique(root)
     return root
+
+
+def _has_downstream(root):
+    """资产是否已存在需要回退的物理或更下游阶段记录"""
+    return any(
+        (
+            asset.physics_record(root) is not None,
+            asset.sim_record(root) is not None,
+            asset.rig_record(root) is not None,
+            asset.export_record(root) is not None,
+        )
+    )
+
+
+def _edit_settings(root, config):
+    """合并资产已保存的破碎配方与调用方覆盖参数, 保证后编辑与原资产材质/后缀/断面规则一致"""
+    merged = {}
+    saved = asset.recipe_of(root, pipeline.STAGE_FRACTURE)
+    if isinstance(saved, dict):
+        # 只保留当前 Schema 仍存在的字段, 兼容旧 blend 文件里的已移除字段
+        merged.update({key: value for key, value in saved.items() if key in SCHEMA.specs})
+    if config:
+        merged.update({key: value for key, value in config.items() if key in SCHEMA.specs})
+    return SCHEMA.resolve(merged)
+
+
+def split_shards(
+    context,
+    objects,
+    config=None,
+    *,
+    mode="BISECT",
+    plane=None,
+    view_dir=None,
+    clear_stroke=False,
+):
+    """对选中碎块执行中分切或沿注解铅笔拟合直线一刀切, 完成后自动重排全资产平铺名称
+
+    若资产已应用物理或下游阶段, 自动先回退到破碎阶段无损还原原点后再切割
+    context Blender 上下文, 物体模式
+    objects 选中的碎块物体序列
+    config 可选参数覆盖字典 (缺省沿用资产的破碎配方)
+    mode "BISECT" 按碎块最长轴中分, "PENCIL" 沿注解铅笔笔画拟合直线切割
+    plane 可选显式世界平面 (point, normal), 给出时直接使用
+    view_dir 可选观察方向 Vector, 仅在 mode="PENCIL" 时辅助定向切面
+    clear_stroke 为真且为铅笔切割时, 切割成功后移除本次使用的笔画
+    返回 edit.EditResult
+    """
+    busy.ensure_idle()
+    root, targets = edit.validate_targets(context, objects, minimum=1)
+    stroke_holder = None
+    cut_plane = plane
+    if cut_plane is None and mode == "PENCIL":
+        point, normal, frame, stroke = edit.annotation_plane(context, targets, view_dir=view_dir)
+        cut_plane = (point, normal)
+        stroke_holder = (frame, stroke)
+    # 校验全部通过后再回退下游, 避免因无笔画等输入错误误删已有的物理与模拟成果
+    if _has_downstream(root) and pipeline.STAGES:
+        pipeline.rollback_to(context, [root], pipeline.STAGE_FRACTURE)
+    settings = _edit_settings(root, config)
+    with preserve_selection(context):
+        result = edit.split_shards(context, root, targets, settings, plane=cut_plane)
+    if clear_stroke and stroke_holder is not None:
+        frame, stroke = stroke_holder
+        if stroke in list(frame.strokes):
+            frame.strokes.remove(stroke)
+    return result
+
+
+def merge_shards(context, objects, config=None):
+    """将同一资产中选中的两块及以上碎块无缝合并为一块, 并自动重排全资产平铺名称
+
+    若资产已应用物理或下游阶段, 自动先回退到破碎阶段无损还原原点后再合并
+    context Blender 上下文, 物体模式
+    objects 选中的碎块物体序列 (至少 2 块)
+    config 可选参数覆盖字典 (缺省沿用资产的破碎配方)
+    返回 edit.EditResult
+    """
+    busy.ensure_idle()
+    root, targets = edit.validate_targets(context, objects, minimum=2)
+    if _has_downstream(root) and pipeline.STAGES:
+        pipeline.rollback_to(context, [root], pipeline.STAGE_FRACTURE)
+    settings = _edit_settings(root, config)
+    with preserve_selection(context):
+        return edit.merge_shards(context, root, targets, settings)
+
+
+def renumber_shards(_context, roots, suffix=None):
+    """按平铺规则 (001 / 0001) 重新计算指定资产全部碎块的名称
+
+    _context Blender 上下文 (保留统一接口签名)
+    roots 资产根集合序列
+    suffix 可选碎块后缀; 为 None 时取各资产自己的破碎配方后缀
+    返回 重命名的碎块总数
+    """
+    busy.ensure_idle()
+    roots = list(roots)
+    asset.validate(roots)
+    total = 0
+    for root in roots:
+        total += len(naming.renumber_asset(root, suffix=suffix, flatten_paths=False))
+    return total

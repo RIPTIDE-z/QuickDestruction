@@ -32,6 +32,10 @@ def _load_engine(owner, _context):
         setattr(owner, key, value)
 
 
+# 判断引擎轴向与缩放是否被手动改过时允许的浮点误差
+EDIT_TOLERANCE = 1e-6
+
+
 def engine_values(engine):
     """引擎对应的轴向与缩放字段
 
@@ -40,6 +44,25 @@ def engine_values(engine):
     """
     values = ENGINE_PRESETS.get(engine)
     return dict(zip(ENGINE_FIELDS, values, strict=True)) if values is not None else {}
+
+
+def engine_edited(owner):
+    """所选引擎的轴向或缩放是否被手动改过
+
+    owner 参数组
+    返回 改过为真; 自定义引擎总是返回 False
+    """
+    values = ENGINE_PRESETS.get(owner.engine)
+    if values is None:
+        return False
+    for key, expected in zip(ENGINE_FIELDS, values, strict=True):
+        current = getattr(owner, key)
+        if isinstance(expected, float):
+            if abs(current - expected) > EDIT_TOLERANCE:
+                return True
+        elif current != expected:
+            return True
+    return False
 
 
 def complete_config(config):

@@ -112,7 +112,6 @@ def test_pipeline_predicates(debug, split, vgroup, sharp):
         ("first_cut_seeds", 5001, False),
         ("recursion_chance", 1.5, False),
         ("margin", -0.1, False),
-        ("shard_index_padding", 9, False),
     ],
 )
 def test_parameter_boundaries(key, value, accepted):

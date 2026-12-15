@@ -3,6 +3,7 @@
 参数经驱动规格校验后写入; 计划预览与模拟烘焙用同一个编译函数, 所以看到的初始条件就是实际使用的
 """
 
+import bmesh
 import bpy
 
 from ...common import asset, drivers, impulse, planning, rigidbody, shards
@@ -57,6 +58,16 @@ def _new_object(role):
         for point, co in zip(spline.points, CURVE_POINTS, strict=True):
             point.co = (*co, 1.0)
         return bpy.data.objects.new(name, data)
+    # 碰撞体要网格物体: 新建一个默认代理立方体供用户 K 帧或替换网格
+    if role == drivers.COLLIDER:
+        data = bpy.data.meshes.new(name)
+        bm = bmesh.new()
+        try:
+            bmesh.ops.create_cube(bm, size=0.5)
+            bm.to_mesh(data)
+        finally:
+            bm.free()
+        return bpy.data.objects.new(name, data)
     # 其余角色是空物体, 显示类型 (球, 箭头, 圆环, 立方体) 就是作用范围的形状
     obj = bpy.data.objects.new(name, None)
     obj.empty_display_type = DISPLAY_TYPES[role]
@@ -64,10 +75,14 @@ def _new_object(role):
     return obj
 
 
+# 新建或首次转换为碰撞体时的推荐扩散初值, 开箱即可呈现明显的波前扩散效果
+COLLIDER_DEFAULTS = {"wave_speed": 8.0, "speed": 2.0}
+
+
 def add_driver(context, role, *, location=None, **params):
     """在 location 处新建一个驱动物体, 默认放在 3D 游标处; params 是驱动参数, 经规格校验后写入
 
-    参数不合法时新建的物体与曲线数据一并删除, 不留下半成品
+    参数不合法时新建的物体与数据一并删除, 不留下半成品
     context Blender 上下文
     role 驱动角色
     location 放置的位置, 缺省取 3D 游标
@@ -80,27 +95,32 @@ def add_driver(context, role, *, location=None, **params):
     obj = _new_object(role)
     obj.location = scene.cursor.location if location is None else location
     driver_collection(scene).objects.link(obj)
-    values = {"role": role, "frame": default_frame(context), **params}
+    extras = COLLIDER_DEFAULTS if role == drivers.COLLIDER else {}
+    values = {"role": role, "frame": default_frame(context), **extras, **params}
     try:
         drivers.DRIVER_SCHEMA.write(getattr(obj, drivers.ATTRIBUTE), values)
     except Exception:
-        # 参数不合法: 删除刚建的物体与曲线数据, 再把原异常抛出
+        # 参数不合法: 删除刚建的物体与其新建的数据块, 再把原异常抛出
         data = obj.data
         bpy.data.objects.remove(obj)
-        if data is not None:
-            bpy.data.curves.remove(data)
+        if data is not None and data.users == 0:
+            bpy.data.batch_remove([data])
         raise
     return obj
 
 
 def _check_target(obj, role):
-    """物体的类型要与角色匹配: 曲线方向只能用曲线, 弹道空物体与曲线都行, 其余只能用空物体
+    """物体的类型要与角色匹配: 碰撞体只能用非碎块网格, 曲线方向用曲线, 弹道空物体与曲线都行, 其余用空物体
 
     obj 要设为驱动的物体, 可以为 None
     role 驱动角色
     """
     if role not in OBJECT_NAMES:
         raise DriverError("Unknown driver type")
+    if role == drivers.COLLIDER:
+        if obj is None or obj.type != "MESH" or shards.asset_of(obj) is not None:
+            raise DriverError("Select a mesh object (not a shard) to use as a collider")
+        return
     if role == drivers.CURVE_FLOW and (obj is None or obj.type != "CURVE"):
         raise DriverError("Select a curve to use as a driver of this type")
     if role == drivers.PROJECTILE and (obj is None or obj.type not in ("EMPTY", "CURVE")):
@@ -111,7 +131,7 @@ def _check_target(obj, role):
 
 
 def make_driver(obj, role):
-    """把已有的物体设为驱动, 空物体的显示类型改成与角色一致, 其余参数保持不变
+    """把已有的物体设为驱动, 空物体的显示类型改成与角色一致; 首次设为碰撞体时填入推荐扩散初值
 
     obj 要设为驱动的物体
     role 驱动角色
@@ -121,18 +141,27 @@ def make_driver(obj, role):
     # 空物体的显示类型决定作用范围的形状, 要与角色一致
     if obj.type == "EMPTY":
         obj.empty_display_type = DISPLAY_TYPES[role]
-    drivers.DRIVER_SCHEMA.write(getattr(obj, drivers.ATTRIBUTE), {"role": role})
+    previous = drivers.role_of(obj)
+    values = {"role": role}
+    if role == drivers.COLLIDER and previous != drivers.COLLIDER:
+        values.update(COLLIDER_DEFAULTS)
+    drivers.DRIVER_SCHEMA.write(getattr(obj, drivers.ATTRIBUTE), values)
     return obj
 
 
 def remove_driver(obj):
-    """删除驱动物体; 子物体保持世界姿态留在场景里, 只属于它的曲线数据一起删除
+    """删除或解除驱动: 网格碰撞体只取消驱动角色以保护用户模型, 空物体与曲线驱动从场景移除
 
-    obj 要删除的驱动物体, 含停用的驱动
+    obj 要移除的驱动物体, 含停用的驱动
     """
-    # 只删驱动: 防止列表过期时误删同名的普通物体
-    if drivers.role_of(obj) == drivers.NONE:
+    # 只处理驱动: 防止列表过期时误动同名的普通物体
+    role = drivers.role_of(obj)
+    if role == drivers.NONE:
         raise DriverError('"{name}" is not a driver', name=obj.name)
+    # 碰撞体通常是用户自己 K 了动画的角色或道具模型, 只解除驱动角色而不删除物体本身
+    if role == drivers.COLLIDER:
+        drivers.DRIVER_SCHEMA.write(getattr(obj, drivers.ATTRIBUTE), {"role": drivers.NONE})
+        return
     # 先解除子物体的父级并保持世界姿态: 直接删除父物体会让子物体跳回父级空间里的位置
     for child in obj.children:
         world = child.matrix_world.copy()

@@ -2,12 +2,15 @@
 
 from typing import ClassVar
 
+import bpy
+from bpy.app.handlers import persistent
 from bpy.types import Operator, Panel
 
 from ...common import asset, busy, shards
 from ...common.status import (
     CURRENT,
     drivers_signature,
+    physics_status,
     scene_signature,
     simulation_status,
 )
@@ -17,10 +20,13 @@ from ...framework.contract import scene_settings
 from ...framework.longtask import LongTaskOperator
 from ...framework.operators import ToolOperator
 from ...framework.ui import (
+    Expand,
     ParamGroup,
     ToolPanel,
     active_rule,
     draw_assets,
+    draw_busy_notice,
+    draw_fields,
     draw_recipe_sync,
     draw_stage_status,
     parameter_panels,
@@ -33,10 +39,32 @@ from .core.session import suggestion
 from .settings import ACTIVE_WHEN, FINAL, SCHEMA, frame_range
 
 STATUS_ROWS = 6
+FRAME_RANGE_FIELDS = ("use_scene_range", "frame_start", "frame_end")
+
+
+def _draw_frame_range(layout, owner, context):
+    """帧范围子面板: 跟随场景时显示当前场景帧范围, 自定义非法范围时即时提示"""
+    draw_fields(layout, owner, SCHEMA, FRAME_RANGE_FIELDS, _param_active)
+    if owner.use_scene_range:
+        scene = context.scene
+        text = tr(
+            CONTEXT,
+            "Scene range: {start} to {end}",
+            start=scene.frame_start,
+            end=scene.frame_end,
+        )
+        layout.label(text=text, translate=False, icon="INFO")
+    elif owner.frame_end <= owner.frame_start:
+        layout.label(text="End Frame must be after Start Frame", text_ctxt=CONTEXT, icon="ERROR")
+
 
 GROUPS = (
-    ParamGroup("Frame Range", ("use_scene_range", "frame_start", "frame_end")),
-    ParamGroup("Solver", ("quality", "substeps", "solver_iterations", "time_scale"), closed=True),
+    ParamGroup("Frame Range", FRAME_RANGE_FIELDS, draw_context=_draw_frame_range),
+    ParamGroup(
+        "Solver",
+        (Expand("quality"), "substeps", "solver_iterations", "time_scale"),
+        closed=True,
+    ),
 )
 
 _param_active = active_rule(ACTIVE_WHEN)
@@ -89,6 +117,7 @@ class QD_SIMULATION_OT_bake(LongTaskOperator, Operator):
     )
     bl_translation_context = CONTEXT
     bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+    task_tag = "simulation"
 
     def begin(self, context):
         """读完选中的资产与面板参数, 返回烘焙的生成器"""
@@ -157,6 +186,32 @@ class QD_SIMULATION_OT_add_ground(ToolOperator, Operator):
 
 
 _SUGGESTION = {"key": None, "value": (0, False)}
+
+
+def clear_cache():
+    """清空子步建议缓存, 供切换文件或注销插件时释放旧场景引用"""
+    _SUGGESTION["key"] = None
+    _SUGGESTION["value"] = (0, False)
+
+
+@persistent
+def _clear_on_load(*_args):
+    """打开其他 blend 文件前清空缓存, 防止跨文件命中陈旧子步建议"""
+    clear_cache()
+
+
+def register_cache_hooks():
+    """注册文件加载前缓存清理钩子并清空当前缓存"""
+    clear_cache()
+    if _clear_on_load not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_clear_on_load)
+
+
+def unregister_cache_hooks():
+    """注销文件加载前缓存清理钩子并释放缓存"""
+    if _clear_on_load in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_clear_on_load)
+    clear_cache()
 
 
 def _suggested(context, roots, owner):
@@ -249,6 +304,7 @@ class QD_SIMULATION_PT_main(ToolPanel, Panel):
     bl_label = "Simulation"
     bl_description = "Simulate fractured assets with their drivers and bake the motion"
     bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"DEFAULT_CLOSED"}
     tool_id = TOOL_ID
 
     def draw(self, context):
@@ -259,16 +315,22 @@ class QD_SIMULATION_PT_main(ToolPanel, Panel):
             _draw_statuses(layout, context, roots)
             _draw_participants(layout, context, roots)
             _draw_suggestion(layout, context, roots)
-        running = busy.busy()
-        if running:
-            layout.label(text="Baking, press Esc to cancel", text_ctxt=CONTEXT, icon="TIME")
-        ready = bool(roots) and not running
+        draw_busy_notice(layout, "simulation", tr(CONTEXT, "Baking, press Esc to cancel"))
+        idle = not busy.busy()
+        # 添加地面只需已有物理记录; 烘焙要求前置物理处于 CURRENT, 与会话校验保持一致
+        has_physics = bool(roots) and all(asset.physics_record(r) is not None for r in roots)
+        can_bake = bool(roots) and all(physics_status(r).state == CURRENT for r in roots)
+        has_sim = any(
+            asset.sim_record(r) is not None or asset.sim_action(r) is not None for r in roots
+        )
         row = layout.row()
-        row.enabled = ready
+        row.enabled = has_physics and idle
         row.operator(QD_SIMULATION_OT_add_ground.bl_idname, icon="MESH_PLANE")
-        primary_button(layout, QD_SIMULATION_OT_bake.bl_idname, "RENDER_ANIMATION", ready)
+        primary_button(
+            layout, QD_SIMULATION_OT_bake.bl_idname, "RENDER_ANIMATION", can_bake and idle
+        )
         row = layout.row()
-        row.enabled = ready
+        row.enabled = has_sim and idle
         row.operator(QD_SIMULATION_OT_reset.bl_idname, icon="LOOP_BACK")
 
 

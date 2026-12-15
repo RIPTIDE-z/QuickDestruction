@@ -319,6 +319,13 @@ def purge_source_data(context, objects):
     return len(roots), cleaned
 
 
+def _saved_recipe(spec, saved, fallback):
+    """过滤历史配方里已废弃的旧字段, 避免旧 blend 文件在管线更新或一键重建时触发参数报错"""
+    if not isinstance(saved, dict):
+        return fallback
+    return {key: saved[key] for key in spec.schema.specs if key in saved}
+
+
 def _stage_batches(context, roots, spec, use_panel):
     """为阶段构造 (目标列表, 参数字典) 执行批次
 
@@ -335,12 +342,12 @@ def _stage_batches(context, roots, spec, use_panel):
         return [(roots, panel_cfg)]
     if spec.shared_run:
         saved = asset.recipe_of(roots[0], spec.stage_id)
-        return [(roots, saved if saved is not None else panel_cfg)]
+        return [(roots, _saved_recipe(spec, saved, panel_cfg))]
     groups = {}
     order = []
     for root in roots:
         saved = asset.recipe_of(root, spec.stage_id)
-        cfg = saved if saved is not None else panel_cfg
+        cfg = _saved_recipe(spec, saved, panel_cfg)
         key = json.dumps(cfg, sort_keys=True)
         if key not in groups:
             groups[key] = ([], cfg)
@@ -391,6 +398,20 @@ def _stages_needing_run(roots, scene, goal):
             planned.append(spec)
             dirty = True
     return planned
+
+
+def pending_stages(roots, scene, *, up_to=None):
+    """查询一组资产在自动更新时实际需要执行的阶段列表 (只读, 可在界面绘制期调用)
+
+    roots 资产根集合序列
+    scene 场景
+    up_to 显式目标阶段标识; 为 None 时推进到资产已有产物或配方的最高自动阶段
+    返回 StageSpec 列表; 为空表示全部阶段均已最新
+    """
+    roots = list(roots)
+    if not roots or not STAGES:
+        return []
+    return _stages_needing_run(roots, scene, _target_order(roots, scene, up_to))
 
 
 def _drive_stage_steps(spec, context, targets, config, done, total):
@@ -462,7 +483,7 @@ def _fracture_batches(context, meshes, saved_by_source, fracture_spec):
     groups = {}
     order = []
     for obj in meshes:
-        cfg = saved_by_source[obj].get(STAGE_FRACTURE, panel_cfg)
+        cfg = _saved_recipe(fracture_spec, saved_by_source[obj].get(STAGE_FRACTURE), panel_cfg)
         key = json.dumps(cfg, sort_keys=True)
         if key not in groups:
             groups[key] = ([], cfg)

@@ -61,6 +61,9 @@ class LongTaskOperator(ToolOperator):
         _workspace 工作区, 释放状态栏文字时用, 可以为 None
     """
 
+    # 任务标签, 子类可覆盖以在各面板中区分当前运行的任务来源
+    task_tag = ""
+
     @classmethod
     def unregister(cls):
         """停用插件时取消正在运行的任务
@@ -128,7 +131,7 @@ class LongTaskOperator(ToolOperator):
         try:
             # 输入先读完再拿运行锁: 读取失败时没有锁需要释放
             steps = self.begin(context)
-            busy.claim(self._abort)
+            busy.claim(self._abort, self.task_tag)
         except Exception as error:
             return self.fail(error)
         self._steps = steps

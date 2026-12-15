@@ -12,6 +12,8 @@
     "Rig": "绑定",
     "Export": "导出",
     "Purge Data": "彻底清除数据",
+    "Purge Plugin Data": "彻底清除插件数据",
+    "Remove selected fractured assets and clear saved plugin recipes from their source objects?": "确定要拆除所选破碎资产并清空源物体上保存的全部插件配方吗？",
     "Revert to Source": "还原到源物体",
     "Clear Rig (Keep Simulation)": "清除绑定（保留模拟）",
     "Reset Simulation (Keep Physics)": "复位模拟（保留物理）",
@@ -29,6 +31,7 @@
     "Purged {assets} assets and {sources} source recipes": "已清除 {assets} 个资产和 {sources} 份源物体配方",
     "{name}: {count} shards": "{name}：{count} 块碎块",
     "{count} assets selected": "已选中 {count} 个资产",
+    "{up_to_date} of {count} assets are up to date": "{count} 个资产中有 {up_to_date} 个全部阶段均已最新",
     "{count} source objects with saved recipes": "已选中 {count} 个带历史配方的源物体"
   },
   "tooltips": {

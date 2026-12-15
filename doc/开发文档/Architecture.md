@@ -187,7 +187,7 @@ export_fbx(context, root, {"engine": "UNREAL", "directory": "D:/out"})
 
 | 模块 / 工具 | 公开 API 函数 |
 | --- | --- |
-| `framework.pipeline` | `rollback_to`、`rollback_unlocked`、`revert_to_source`、`purge_source_data`、`update_pipeline_steps`、`rebuild_from_source_steps`、`stale_stages` |
+| `framework.pipeline` | `rollback_to`、`rollback_unlocked`、`revert_to_source`、`purge_source_data`、`update_pipeline_steps`、`rebuild_from_source_steps`、`pending_stages` |
 | MeshFracture | `generate_fragments`、`convert_parts`、`convert_uv_islands`、`fracture_steps`、`clear_fracture`、`revert_to_source`、`source_issues`、`make_asset_unique` |
 | Physics | `apply_physics`、`physics_steps`、`remove_physics`、`reset_rest`、`pin_shards`、`unpin_shards`、`clear_pinned`、`pinned_shards` |
 | Drivers | `add_driver`、`make_driver`、`remove_driver`、`plan_preview`、`affected_shards` |

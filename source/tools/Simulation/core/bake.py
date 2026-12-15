@@ -21,7 +21,7 @@ from ....common.transaction import StageTransaction
 from ....framework.pipeline import STAGE_SIMULATION
 from ..constants import PENDING_PREFIX, PENDING_STAGE, RESULT_PREFIX, STAGE, STATIC_EPSILON
 from ..settings import SCHEMA
-from . import flight, keys
+from . import collider, flight, keys
 from .session import build
 
 
@@ -84,34 +84,36 @@ def _excluded(participant):
     return participant.plan.mode == impulse.EXCLUDED
 
 
-def _static(participant):
-    """整段都不会动的碎块: 被排除的, 锚定的, 以及没有任何起动事件的冻结碎块"""
+def _static(participant, *, has_colliders=False):
+    """整段都不会动的碎块: 被排除的, 锚定的, 以及无碰撞体驱动时没有任何起动事件的冻结碎块"""
     mode = participant.plan.mode
-    return mode in (impulse.ANCHORED, impulse.EXCLUDED) or (
-        mode == impulse.FROZEN and not participant.plan.events
-    )
+    if mode in (impulse.ANCHORED, impulse.EXCLUDED):
+        return True
+    return mode == impulse.FROZEN and not participant.plan.events and not has_colliders
 
 
-def _set_body(participant, scratch):
+def _set_body(participant, scratch, *, has_colliders=False):
     """按激活方式设置刚体"""
     if _excluded(participant):
         return
     body = participant.shard.rigid_body
     mode = participant.plan.mode
     scratch.set(body, "enabled", True)
-    scratch.set(body, "type", "PASSIVE" if _static(participant) else "ACTIVE")
+    scratch.set(
+        body, "type", "PASSIVE" if _static(participant, has_colliders=has_colliders) else "ACTIVE"
+    )
     scratch.set(body, "kinematic", mode == impulse.FROZEN)
     scratch.set(body, "use_deactivation", True)
     scratch.set(body, "use_start_deactivated", mode == impulse.SLEEPING)
 
 
-def _prepare_shard(participant, pending, session, mutations):
+def _prepare_shard(participant, pending, session, mutations, *, has_colliders=False):
     """碎块回到静止姿态, 改用四元数旋转, 绑定临时动作并写下起始帧与预先确定的首次交接"""
     shard = participant.shard
     keys.remember_animation(shard, mutations)
     mutations.set(shard, "rotation_mode", "QUATERNION")
     mutations.set(shard, "matrix_world", participant.rest.copy())
-    if _static(participant):
+    if _static(participant, has_colliders=has_colliders):
         shard.animation_data_create().action = None
         return
     location, rotation, _scale = participant.rest.decompose()
@@ -126,7 +128,7 @@ def _prepare_shard(participant, pending, session, mutations):
     participant.curves = curves
 
 
-def _prepare(session, tx):
+def _prepare(context, session, tx, *, has_colliders=False):
     """写入会话期间的全部设置, 返回 {资产标识: 临时动作}"""
     _set_world(session, tx.scratch)
     _exclude_others(session, tx.scratch)
@@ -136,28 +138,45 @@ def _prepare(session, tx):
         asset.claim(action, shards.asset_of(root), PENDING_STAGE)
         pending[shards.asset_of(root)] = action
     for participant in session.participants:
-        _set_body(participant, tx.scratch)
-        _prepare_shard(participant, pending[participant.asset_id], session, tx.mutations)
+        _set_body(participant, tx.scratch, has_colliders=has_colliders)
+        _prepare_shard(
+            participant,
+            pending[participant.asset_id],
+            session,
+            tx.mutations,
+            has_colliders=has_colliders,
+        )
     ordered = [
         participant.shard for participant in session.participants if not _excluded(participant)
     ]
     rigidbody.link(session.world, ordered)
     tx.scratch.add(lambda: rigidbody.unlink(session.world, ordered))
+    if has_colliders:
+        collider.prepare_bodies(context, session, tx.scratch)
     return pending
 
 
-def _online_events(session):
+def _online_events(session, *, has_colliders=False):
     """推进途中才写的交接: 冻结碎块的第二次及以后的事件, 其他激活方式的全部事件"""
     schedule = {}
     for participant in session.participants:
         events = participant.plan.events
-        if _static(participant):
+        if _static(participant, has_colliders=has_colliders):
             continue
         if participant.plan.mode == impulse.FROZEN:
             events = events[1:]
         for event in events:
             schedule.setdefault(event.frame, []).append((participant, event))
     return schedule
+
+
+def _static_first_frames(session):
+    """预编译了首次事件的冻结碎块按首次事件帧分组, 供碰撞体跟踪器在到期时跳过重复触发"""
+    by_frame = {}
+    for participant in session.participants:
+        if participant.plan.mode == impulse.FROZEN and participant.plan.events:
+            by_frame.setdefault(participant.plan.events[0].frame, []).append(participant)
+    return by_frame
 
 
 def _sample(samples, participant):
@@ -183,15 +202,44 @@ def _carry_motion(samples, participant, matrix, event, dt):
     )
 
 
-def _run(session):
-    """逐帧推进: 先求值这一帧, 再插入到期的再交接, 最后采样; 每帧产出一次进度"""
+def _apply_collider_frame(context, session, tracker, first_frames, frame):
+    """处理单帧的碰撞体在线触发与交接写入, 返回本帧新增的交接次数"""
+    for participant in first_frames.get(frame, ()):
+        tracker.mark_triggered(participant)
+    triggered = tracker.step(frame, context.evaluated_depsgraph_get())
+    # 先将本帧所有新触发的碎块全部从静止墙中释放, 避免同帧起飞的邻块互相误挡
+    for participant, _event, _is_direct in triggered:
+        session.walls.release(participant, frame)
+    for participant, event, is_direct in triggered:
+        matrix = participant.shard.matrix_world
+        event = collider.safe_handoff_event(session.walls, participant, matrix, event, is_direct)
+        location, rotation, _scale = matrix.decompose()
+        keys.key_handoff(participant.curves, frame, location, rotation, event, session.dt)
+    return len(triggered)
+
+
+def _run(context, session, tracker):
+    """逐帧推进: 先求值这一帧, 再处理到期的静态再交接与碰撞体实时触发, 最后采样; 每帧产出进度"""
     scene = session.scene
-    schedule = _online_events(session)
-    sampled = [participant for participant in session.participants if not _static(participant)]
+    has_colliders = tracker.active
+    schedule = _online_events(session, has_colliders=has_colliders)
+    first_frames = _static_first_frames(session) if has_colliders else {}
+    sampled = [
+        participant
+        for participant in session.participants
+        if not _static(participant, has_colliders=has_colliders)
+    ]
     samples = {participant.shard.name: ([], []) for participant in sampled}
     total = session.frame_end - session.frame_start + 1
     rehandoffs = 0
+    if has_colliders:
+        # 预采样起始帧前一帧的碰撞体位姿, 使碰撞体在起始帧 (如第 0 帧) 接触时也能立刻算出速度并触发
+        scene.frame_set(session.frame_start - 1)
+        tracker.prime(context.evaluated_depsgraph_get())
     for index, frame in enumerate(range(session.frame_start, session.frame_end + 1)):
+        if has_colliders:
+            # 在 Bullet 求值本帧之前关闭已到期的碰撞体碰撞层, 使该帧起碎块彻底自由扩散
+            tracker.sync_collisions(frame)
         scene.frame_set(frame)
         for participant, event in schedule.get(frame, ()):
             matrix = participant.shard.matrix_world
@@ -200,6 +248,8 @@ def _run(session):
             location, rotation, _scale = matrix.decompose()
             keys.key_handoff(participant.curves, frame, location, rotation, event, session.dt)
             rehandoffs += 1
+        if has_colliders:
+            rehandoffs += _apply_collider_frame(context, session, tracker, first_frames, frame)
         for participant in sampled:
             _sample(samples, participant)
         yield Progress(index + 1, total)
@@ -329,18 +379,32 @@ def bake_steps(context, roots, values):
     """烘焙的生成器: 每推进一帧产出一次 Progress; 中途关闭时由 StageTransaction 撤回全部改动"""
     started = perf_counter()
     session = build(context, roots, values)
+    tracker = collider.ColliderTracker(session)
+    has_colliders = tracker.active
     original_frame = session.scene.frame_current
     with StageTransaction() as tx:
         # 原始当前帧登记在 scratch 最底部, 退出时晚于临时世界撤回执行
         tx.scratch.add(lambda: session.scene.frame_set(original_frame))
-        pending = _prepare(session, tx)
-        samples, rehandoffs = yield from _run(session)
+        pending = _prepare(context, session, tx, has_colliders=has_colliders)
+        samples, rehandoffs = yield from _run(context, session, tracker)
         finals, moved = _write_results(session, samples, tx.ledger)
         flights = flight.write(session, tx.ledger, tx.mutations)
         run_id, old_actions = _write_commit(session, finals, moved, values, tx.mutations)
         _schedule_retirements(tx, session, finals, pending, flights, old_actions)
         tx.commit()
     frames = session.frame_end - session.frame_start + 1
+    frozen_count = sum(
+        1
+        for item in session.participants
+        if item.plan.mode == impulse.FROZEN
+        and (
+            (not has_colliders and not item.plan.events)
+            or (
+                has_colliders
+                and (item.shard.name not in samples or not _moved(samples[item.shard.name]))
+            )
+        )
+    )
     return SimulationResult(
         run_id=run_id,
         frames=frames,
@@ -349,11 +413,7 @@ def bake_steps(context, roots, values):
         rehandoffs=rehandoffs,
         clamped=session.clamped,
         blocked=session.walls.blocked,
-        frozen=sum(
-            1
-            for item in session.participants
-            if item.plan.mode == impulse.FROZEN and not item.plan.events
-        ),
+        frozen=frozen_count,
         excluded=sum(1 for item in session.participants if _excluded(item)),
         substeps=session.settings["substeps"],
         raised=session.settings["substeps"] > session.settings["requested"],

@@ -51,7 +51,10 @@
     "Exported {count} files to {directory}": "已导出 {count} 个文件到 {directory}",
     "Name \"{name}\" is not ASCII; rename it or turn off ASCII Names Only in the rig settings": "名称“{name}”含有非 ASCII 字符；请改名，或在绑定设置里关闭“仅允许 ASCII 名称”",
     "Skeleton \"{name}\" has no destruction action; build the rig again in the Rig panel": "骨架 \"{name}\" 没有破碎动作, 请在绑定构建面板重新构建",
-    "Cannot create the export directory {path}: {detail}": "无法创建导出目录 {path}: {detail}"
+    "Cannot create the export directory {path}: {detail}": "无法创建导出目录 {path}: {detail}",
+    "Range End must not be before Range Start": "范围结束帧不能早于范围起始帧",
+    "Values were edited after choosing the engine": "选择引擎后已手动修改了轴向或缩放值",
+    "{current} of {count} assets have current exports": "{count} 个资产中有 {current} 个导出输入未变"
   },
   "tooltips": {
     "Export the whole simulation range, with the frame numbers it has.": "导出整段模拟范围，帧号保持原样。",

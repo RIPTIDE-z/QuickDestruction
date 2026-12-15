@@ -6,7 +6,7 @@ import bpy
 from bpy.props import EnumProperty, StringProperty
 from bpy.types import Operator, Panel
 
-from ...common import asset, drivers
+from ...common import asset, busy, drivers, shards
 from ...common.blender_context import select_only
 from ...common.translate import tr, tr_report
 from ...framework.contract import scene_settings
@@ -14,20 +14,31 @@ from ...framework.operators import ToolOperator
 from ...framework.ui import (
     ToolPanel,
     active_rule,
+    draw_busy_notice,
     draw_fields,
     label_row,
     picked_objects,
+    selected_assets,
 )
 from .api import add_driver, affected_shards, make_driver, remove_driver
 from .constants import CONTEXT, ROLE_ICONS, TOOL_ID
 from .settings import SCHEMA
 
-# 界面上提供的驱动角色, 也是按钮的顺序与文字: 只有爆炸与推力
-# 旋涡, 区域, 曲线方向与弹道的数据契约与模拟仍然保留: 旧文件里的这些驱动照常参与模拟,
-# 阶段 API 也仍能新建它们, 只是界面不再提供新建与转换的入口
+# 界面上提供的新建空物体驱动角色: 爆炸与推力
+# 碰撞体通过选中任意动画网格直接转换, 也可经 API 新建
+# 旋涡, 区域, 曲线方向与弹道的数据契约与模拟仍然保留: 旧文件里的这些驱动照常参与模拟
 ROLE_CHOICES = (
     (drivers.EXPLOSION, "Explosion", "Throw shards outward from the center of the sphere"),
     (drivers.PUSH, "Push", "Push shards along the arrow of the empty"),
+)
+# 算子接受的全部界面角色 (含网格碰撞体)
+OPERATOR_ROLE_CHOICES = (
+    *ROLE_CHOICES,
+    (
+        drivers.COLLIDER,
+        "Collider",
+        "Use an animated mesh to wake shards on contact and spread outward",
+    ),
 )
 # 作用范围由物体缩放决定的角色: 界面显示半径并提示缩放
 RANGE_ROLES = (drivers.EXPLOSION, drivers.PUSH, drivers.VORTEX, drivers.ZONE)
@@ -41,7 +52,7 @@ def _role_property():
     return EnumProperty(
         name="Driver Type",
         description="Kind of driver to create",
-        items=ROLE_CHOICES,
+        items=OPERATOR_ROLE_CHOICES,
         translation_context=CONTEXT,
         options={"HIDDEN", "SKIP_SAVE"},
     )
@@ -73,11 +84,11 @@ class QD_DRIVERS_OT_add(ToolOperator, Operator):
 
 
 class QD_DRIVERS_OT_convert(ToolOperator, Operator):
-    """把活动的空物体设为驱动"""
+    """把活动的空物体或普通网格设为驱动"""
 
     bl_idname = "qd_drivers.convert"
     bl_label = "Use as Driver"
-    bl_description = "Turn the active empty into a driver of this type"
+    bl_description = "Turn the active empty or animated mesh into a driver of this type"
     bl_translation_context = CONTEXT
     bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
     # 要设成的驱动角色, 由按钮写入
@@ -166,7 +177,7 @@ class QD_DRIVERS_OT_delete(ToolOperator, Operator):
     }
 
     def run(self, context):
-        """删除给定名字的驱动物体
+        """移除给定名字的驱动: 网格碰撞体只取消驱动角色, 其余删除驱动物体
 
         context Blender 上下文
         返回 报告文字
@@ -175,12 +186,16 @@ class QD_DRIVERS_OT_delete(ToolOperator, Operator):
         # 列表可能比场景旧 (驱动刚被删除或重命名)
         if obj is None:
             return tr_report(CONTEXT, 'Driver "{name}" is not in this scene', name=self.name)
+        is_collider = drivers.role_of(obj) == drivers.COLLIDER
         remove_driver(obj)
+        if is_collider:
+            return tr_report(CONTEXT, 'Cleared collider role from "{name}"', name=self.name)
         return tr_report(CONTEXT, 'Deleted driver "{name}"', name=self.name)
 
 
-# 驱动工具的字段都总是生效
+# 驱动工具字段的生效规则: 只有开启真实碰撞时碰撞结束帧才生效
 _always = active_rule({})
+_driver_active = active_rule({"collision_end_frame": lambda owner: owner.physical_collision})
 
 
 def _role_name(role):
@@ -215,6 +230,7 @@ class QD_DRIVERS_PT_main(ToolPanel, Panel):
     bl_label = "Drivers"
     bl_description = "Explosions, pushes, vortices, curves and bullets that start the shards moving"
     bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"DEFAULT_CLOSED"}
     tool_id = TOOL_ID
 
     def draw(self, context):
@@ -223,10 +239,36 @@ class QD_DRIVERS_PT_main(ToolPanel, Panel):
         context Blender 上下文
         """
         layout = self.layout
+        idle = not busy.busy()
+        draw_busy_notice(layout)
         layout.label(text="Add at the 3D cursor:", text_ctxt=CONTEXT)
-        _role_buttons(layout, QD_DRIVERS_OT_add.bl_idname)
+        add_box = layout.column()
+        add_box.enabled = context.mode == "OBJECT" and idle
+        _role_buttons(add_box, QD_DRIVERS_OT_add.bl_idname)
+        obj = context.active_object
+        # 选中普通动画网格时直接提供一键设为碰撞体驱动的入口
+        can_use_collider = (
+            obj is not None
+            and obj.type == "MESH"
+            and shards.asset_of(obj) is None
+            and drivers.role_of(obj) == drivers.NONE
+        )
+        collider_row = layout.row()
+        collider_row.enabled = context.mode == "OBJECT" and idle and can_use_collider
+        btn = collider_row.operator(
+            QD_DRIVERS_OT_convert.bl_idname,
+            text="Use Active Mesh as Collider",
+            text_ctxt=CONTEXT,
+            icon=ROLE_ICONS[drivers.COLLIDER],
+        )
+        btn.role = drivers.COLLIDER
         layout.separator()
-        layout.operator(QD_DRIVERS_OT_select_affected.bl_idname, icon="RESTRICT_SELECT_OFF")
+        roots, _reason = selected_assets(context)
+        select_row = layout.row()
+        select_row.enabled = (
+            bool(roots) and all(asset.physics_record(r) is not None for r in roots) and idle
+        )
+        select_row.operator(QD_DRIVERS_OT_select_affected.bl_idname, icon="RESTRICT_SELECT_OFF")
         settings = scene_settings(context, TOOL_ID)
         draw_fields(layout, settings, SCHEMA, ("show_preview",), _always)
         # 预览没开启时, 它的显示设置置灰但仍可编辑
@@ -253,10 +295,10 @@ def _draw_range(layout, context, obj):
 
 
 def _draw_hint(layout, role):
-    """路径与弹道角色没有半径可显示, 按角色给出调整方式的提示
+    """没有空物体缩放半径的角色, 按角色给出调整方式的提示
 
     layout 要绘制到的布局
-    role 驱动角色, 只可能是曲线方向或弹道
+    role 驱动角色
     """
     if role == drivers.CURVE_FLOW:
         layout.label(
@@ -265,6 +307,12 @@ def _draw_hint(layout, role):
     elif role == drivers.PROJECTILE:
         layout.label(
             text="The bullet follows the arrow or the curve", text_ctxt=CONTEXT, icon="INFO"
+        )
+    elif role == drivers.COLLIDER:
+        layout.label(
+            text="Animate this mesh through shards; untouched shards stay frozen",
+            text_ctxt=CONTEXT,
+            icon="INFO",
         )
 
 
@@ -286,7 +334,7 @@ def _draw_driver(layout, context, obj):
     # 时间, 强度与衰减, 方向, 自转与随机各成一组, 组间留空
     for group in drivers.ROLE_FIELDS[params.role]:
         column.separator()
-        draw_fields(column, params, drivers.DRIVER_SCHEMA, group, _always)
+        draw_fields(column, params, drivers.DRIVER_SCHEMA, group, _driver_active)
     column.separator()
     # 有半径的角色显示半径; 路径与弹道给出调整方式的提示
     if params.role in RANGE_ROLES:
@@ -310,12 +358,25 @@ class QD_DRIVERS_PT_active(ToolPanel, Panel):
         """
         layout = self.layout
         obj = context.active_object
-        # 三种情形: 已是驱动, 普通空物体 (可以转换), 其余
+        # 四种情形: 已是驱动, 普通空物体, 普通非碎块网格 (可设为碰撞体), 其余
         if drivers.role_of(obj) != drivers.NONE:
             _draw_driver(layout, context, obj)
         elif obj is not None and obj.type == "EMPTY":
             layout.label(text="Use the active empty as:", text_ctxt=CONTEXT)
-            _role_buttons(layout, QD_DRIVERS_OT_convert.bl_idname)
+            convert_box = layout.column()
+            convert_box.enabled = not busy.busy()
+            _role_buttons(convert_box, QD_DRIVERS_OT_convert.bl_idname)
+        elif obj is not None and obj.type == "MESH" and shards.asset_of(obj) is None:
+            layout.label(text="Use the active mesh as:", text_ctxt=CONTEXT)
+            convert_box = layout.column()
+            convert_box.enabled = not busy.busy()
+            button = convert_box.operator(
+                QD_DRIVERS_OT_convert.bl_idname,
+                text=tr(CONTEXT, "Collider"),
+                translate=False,
+                icon=ROLE_ICONS[drivers.COLLIDER],
+            )
+            button.role = drivers.COLLIDER
         else:
             layout.label(text="Select a driver, or add one above", text_ctxt=CONTEXT, icon="INFO")
 
@@ -339,13 +400,16 @@ class QD_DRIVERS_PT_list(ToolPanel, Panel):
             layout.label(text="No drivers in this scene", text_ctxt=CONTEXT)
             return
         column = layout.column(align=True)
+        column.enabled = not busy.busy()
         for obj in found:
             params = getattr(obj, drivers.ATTRIBUTE)
             row = column.row(align=True)
-            # 停用的驱动整行置灰
-            row.active = params.enabled
-            # 当前活动的驱动按钮显示为按下状态
-            button = row.operator(
+            # 行内快捷开关: 停用时勾选框本身仍保持高亮, 方便随时重新启用
+            row.prop(params, "enabled", text="")
+            split = row.split(factor=0.52, align=True)
+            left = split.row(align=True)
+            left.active = params.enabled
+            button = left.operator(
                 QD_DRIVERS_OT_select.bl_idname,
                 text=obj.name,
                 translate=False,
@@ -353,12 +417,21 @@ class QD_DRIVERS_PT_list(ToolPanel, Panel):
                 depress=obj == context.active_object,
             )
             button.name = obj.name
-            text = tr(
-                CONTEXT, "{role}, frame {frame}", role=_role_name(params.role), frame=params.frame
-            )
-            row.label(text=text, translate=False)
+            right = split.row(align=True)
+            info = right.row(align=True)
+            info.active = params.enabled
+            if params.role == drivers.COLLIDER:
+                text = _role_name(params.role)
+            else:
+                text = tr(
+                    CONTEXT,
+                    "{role}, frame {frame}",
+                    role=_role_name(params.role),
+                    frame=params.frame,
+                )
+            info.label(text=text, translate=False)
             # 行尾的删除按钮只画图标, 节省窄侧栏的宽度
-            remove = row.operator(QD_DRIVERS_OT_delete.bl_idname, text="", icon="X")
+            remove = right.operator(QD_DRIVERS_OT_delete.bl_idname, text="", icon="X")
             remove.name = obj.name
 
 

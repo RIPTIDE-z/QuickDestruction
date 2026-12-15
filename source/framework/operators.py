@@ -35,6 +35,11 @@ def failure_text(operator, error):
 class ToolOperator:
     """工具算子的公共执行流程 - 子类实现 run, 这里把结果与异常转成可翻译的报告"""
 
+    @classmethod
+    def poll(cls, context):
+        """公共基线守卫: 至少存在当前场景才允许调用"""
+        return context.scene is not None
+
     def fail(self, error):
         """报告失败并取消本次操作; invoke 里准备输入时出错也走这里
 

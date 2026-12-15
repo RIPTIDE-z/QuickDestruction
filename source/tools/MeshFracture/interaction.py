@@ -6,7 +6,7 @@ import bpy
 from bpy.props import BoolProperty
 from bpy.types import Operator, Panel
 
-from ...common import asset, busy
+from ...common import asset, busy, shards
 from ...common.blender_context import restore_selection
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
@@ -18,6 +18,7 @@ from ...framework.ui import (
     ParamGroup,
     ToolPanel,
     active_rule,
+    draw_busy_notice,
     draw_fields,
     draw_recipe_sync,
     label_row,
@@ -31,8 +32,11 @@ from .api import (
     convert_uv_islands,
     generate_fragments,
     make_asset_unique,
+    merge_shards,
+    renumber_shards,
     revert_to_source,
     source_issues,
+    split_shards,
 )
 from .constants import CONTEXT, TOOL_ID
 from .core.diagnosis import NOT_CLOSED, SELF_INTERSECTING
@@ -53,8 +57,39 @@ def _draw_source(layout, owner):
     annotation.prop_enum(owner, "source", "PENCIL", text="Annotation Pencil", text_ctxt=CONTEXT)
 
 
+CUT_PARAM_FIELDS = (
+    "first_cut_seeds",
+    "recursion_clamp",
+    "source_noise",
+    "random_seed",
+    "margin",
+    "use_fill",
+)
 UV_FIELDS = ("uv_map", "use_uv_selected", Expand("uv_unsplit"), "strip_uv_scale")
+UV_REST_FIELDS = ("use_uv_selected", Expand("uv_unsplit"), "strip_uv_scale")
 SELECTED_FIELDS = ("use_cut_selected", Expand("cut_unsplit"))
+INTERIOR_CHECKS = (
+    CheckGrid(
+        (
+            "use_smooth_faces",
+            "use_sharp_edges",
+            "use_interior_vgroup",
+            "use_island_split",
+            "use_recenter",
+        )
+    ),
+)
+OUTPUT_FIELDS = ("collection_name", "hide_source", "shard_suffix")
+OUTPUT_REST_FIELDS = ("hide_source", "shard_suffix")
+
+
+def _draw_cut_params(layout, owner):
+    """切割参数子面板: 首次切割种子数超过碎块总数上限时即时告警"""
+    draw_fields(layout, owner, SCHEMA, CUT_PARAM_FIELDS, _param_active)
+    if owner.recursion_clamp > 0 and owner.first_cut_seeds > owner.recursion_clamp:
+        layout.label(
+            text="First Cut Seeds cannot exceed Shard Limit", text_ctxt=CONTEXT, icon="ERROR"
+        )
 
 
 def _draw_selected(layout, owner):
@@ -64,11 +99,75 @@ def _draw_selected(layout, owner):
         layout.label(text="Uses the faces selected in Edit Mode", text_ctxt=CONTEXT, icon="INFO")
 
 
-def _draw_uv(layout, owner):
-    """按 UV 岛拆分子面板"""
-    draw_fields(layout, owner, SCHEMA, UV_FIELDS, _param_active)
+def _preview_mesh(context):
+    """返回面板预览应参考的网格物体: 活动物体属于单源资产时优先返回源物体, 避免误读碎块材质槽"""
+    obj = context.active_object
+    if obj is None:
+        return None
+    asset_id = shards.asset_of(obj)
+    if asset_id is not None:
+        roots = asset.roots_by_id().get(asset_id, ())
+        if len(roots) == 1:
+            sources = asset.source_objects_of(roots[0])
+            if len(sources) == 1 and sources[0].type == "MESH":
+                return sources[0]
+    return obj if obj.type == "MESH" else None
+
+
+def _draw_uv(layout, owner, context):
+    """按 UV 岛拆分子面板: 预览网格存在时用下拉搜索选取已有 UV 层"""
+    obj = _preview_mesh(context)
+    if obj is not None:
+        row = label_row(layout, tr(CONTEXT, "UV Map"), translate=False)
+        row.use_property_split = False
+        row.prop_search(owner, "uv_map", obj.data, "uv_layers", text="")
+        draw_fields(layout, owner, SCHEMA, UV_REST_FIELDS, _param_active)
+    else:
+        draw_fields(layout, owner, SCHEMA, UV_FIELDS, _param_active)
     if owner.use_uv_selected:
         layout.label(text="Uses the faces selected in Edit Mode", text_ctxt=CONTEXT, icon="INFO")
+
+
+def _draw_material_hint(layout, context, index):
+    """在断面材质索引下方实时提示源网格对应的材质槽名称或自动创建规则"""
+    obj = _preview_mesh(context)
+    if obj is None:
+        return
+    slots = obj.material_slots
+    if index < len(slots):
+        mat = slots[index].material
+        name = mat.name if mat is not None else tr(CONTEXT, "(Empty)")
+        text = tr(CONTEXT, "Slot {index}: {name}", index=index, name=name)
+        layout.label(text=text, translate=False, icon="MATERIAL")
+        return
+    if index == len(slots) and slots and slots[0].material is not None:
+        text = tr(
+            CONTEXT,
+            "Slot {index}: auto-creates {name}_Interior",
+            index=index,
+            name=slots[0].material.name,
+        )
+        layout.label(text=text, translate=False, icon="ADD")
+        return
+    if index > 0:
+        text = tr(CONTEXT, "Slot {index} does not exist on {name}", index=index, name=obj.name)
+        layout.label(text=text, translate=False, icon="ERROR")
+
+
+def _draw_interior(layout, owner, context):
+    """断面与碎块子面板: 材质索引附槽位预览, 布尔开关紧凑排布"""
+    draw_fields(layout, owner, SCHEMA, ("material_index",), _param_active)
+    _draw_material_hint(layout, context, owner.material_index)
+    layout.separator()
+    draw_fields(layout, owner, SCHEMA, INTERIOR_CHECKS, _param_active)
+
+
+def _draw_output(layout, owner, _context):
+    """输出与命名子面板: 集合支持从已有集合下拉搜索, 仍可直接键入新集合名"""
+    row = label_row(layout, tr(CONTEXT, "Collection"), translate=False)
+    row.use_property_split = False
+    row.prop_search(owner, "collection_name", bpy.data, "collections", text="")
+    draw_fields(layout, owner, SCHEMA, OUTPUT_REST_FIELDS, _param_active)
 
 
 def _page(*methods):
@@ -78,18 +177,7 @@ def _page(*methods):
 
 GROUPS = (
     ParamGroup("Seed Source", ("source",), draw=_draw_source, show=_page("CUT")),
-    ParamGroup(
-        "Cut Parameters",
-        (
-            "first_cut_seeds",
-            "recursion_clamp",
-            "source_noise",
-            "random_seed",
-            "margin",
-            CheckGrid(("use_fill",)),
-        ),
-        show=_page("CUT"),
-    ),
+    ParamGroup("Cut Parameters", CUT_PARAM_FIELDS, draw=_draw_cut_params, show=_page("CUT")),
     ParamGroup(
         "Recursive Shatter",
         (
@@ -112,27 +200,20 @@ GROUPS = (
     ParamGroup(
         "From UV Islands",
         UV_FIELDS,
-        draw=_draw_uv,
+        draw_context=_draw_uv,
         show=_page("UV_ISLANDS"),
     ),
     ParamGroup(
         "Interior & Shards",
-        (
-            "material_index",
-            CheckGrid(("use_smooth_faces", "use_sharp_edges", "use_interior_vgroup")),
-            CheckGrid(("use_island_split", "use_recenter")),
-        ),
+        ("material_index", *INTERIOR_CHECKS),
+        draw_context=_draw_interior,
         closed=True,
     ),
-    ParamGroup(
-        "Output",
-        ("collection_name", "hide_source", "shard_suffix", "shard_index_padding"),
-        popover=True,
-    ),
+    ParamGroup("Output", OUTPUT_FIELDS, draw_context=_draw_output, closed=True),
     ParamGroup(
         "Debug",
         ("use_debug_redraw", "use_debug_points", "use_debug_bool"),
-        popover=True,
+        closed=True,
         show=_page("CUT"),
     ),
 )
@@ -220,8 +301,9 @@ class QD_MESH_FRACTURE_OT_generate(ToolOperator, Operator):
     )
     bl_translation_context = CONTEXT
     bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
-    issues: ClassVar[list] = []
-    from_edit: ClassVar[bool] = False
+    # 实例级弹窗问题列表与编辑模式回退标记的只读默认值 (invoke / run 中按实例覆写)
+    issues = ()
+    from_edit = False
 
     __annotations__ = {
         # 为真时跳过原地替换, 为同一源物体创建一个新的独立变体资产
@@ -456,6 +538,103 @@ class QD_MESH_FRACTURE_OT_make_unique(ToolOperator, Operator):
         return tr_report(CONTEXT, 'Asset "{name}" now has its own identity', name=root.name)
 
 
+class QD_MESH_FRACTURE_OT_split_bisect(ToolOperator, Operator):
+    """把选中的每个碎块沿其最长轴中分切为两块, 并重排全资产碎块名称"""
+
+    bl_idname = "qd_mesh_fracture.split_bisect"
+    bl_label = "Split in Half"
+    bl_description = (
+        "Cut each selected shard in half across its longest axis and renumber all shards of the "
+        "asset"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """对选中碎块执行中分切并选中切出的新碎块"""
+        data = SCHEMA.read(scene_settings(context, TOOL_ID))
+        result = split_shards(context, picked_objects(context), data, mode="BISECT")
+        restore_selection(context, result.created, result.created[0])
+        return tr_report(
+            CONTEXT,
+            "Split {affected} shards into {created}; {total} shards total",
+            affected=result.affected,
+            created=len(result.created),
+            total=len(result.all_shards),
+        )
+
+
+class QD_MESH_FRACTURE_OT_split_pencil(ToolOperator, Operator):
+    """沿着活动注解铅笔笔画拟合出的近似直线切一刀, 并重排全资产碎块名称"""
+
+    bl_idname = "qd_mesh_fracture.split_pencil"
+    bl_label = "Cut Along Pencil"
+    bl_description = (
+        "Fit a straight line to the latest Annotation Pencil stroke, cut selected shards along "
+        "the current view direction, and renumber all shards"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """按铅笔拟合直线切分选中碎块并选中新碎块"""
+        data = SCHEMA.read(scene_settings(context, TOOL_ID))
+        result = split_shards(context, picked_objects(context), data, mode="PENCIL")
+        restore_selection(context, result.created, result.created[0])
+        return tr_report(
+            CONTEXT,
+            "Split {affected} shards into {created}; {total} shards total",
+            affected=result.affected,
+            created=len(result.created),
+            total=len(result.all_shards),
+        )
+
+
+class QD_MESH_FRACTURE_OT_merge_shards(ToolOperator, Operator):
+    """将选中的两个或多个同资产碎块无缝合并成一个碎块, 并重排全资产碎块名称"""
+
+    bl_idname = "qd_mesh_fracture.merge_shards"
+    bl_label = "Merge Shards"
+    bl_description = (
+        "Merge two or more selected shards of the same asset into one shard, closing facing "
+        "interior seams and renumbering all shards"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """合并选中碎块并选中合并后的新碎块"""
+        data = SCHEMA.read(scene_settings(context, TOOL_ID))
+        result = merge_shards(context, picked_objects(context), data)
+        restore_selection(context, result.created, result.created[0])
+        return tr_report(
+            CONTEXT,
+            "Merged {affected} shards into 1; {total} shards total",
+            affected=result.affected,
+            total=len(result.all_shards),
+        )
+
+
+class QD_MESH_FRACTURE_OT_renumber_shards(ToolOperator, Operator):
+    """按平铺规则重新排列选中资产全部碎块的名称"""
+
+    bl_idname = "qd_mesh_fracture.renumber_shards"
+    bl_label = "Renumber Shards"
+    bl_description = (
+        "Rename all shards of the selected assets with flat sequential numbers starting at 001 "
+        "(or 0001 for 1000+ shards)"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+
+    def run(self, context):
+        """用当前面板后缀重排选中资产全部碎块名"""
+        roots = asset.resolve(picked_objects(context))
+        suffix = scene_settings(context, TOOL_ID).shard_suffix
+        total = renumber_shards(context, roots, suffix=suffix)
+        return tr_report(CONTEXT, "Renumbered {count} shards", count=total)
+
+
 def _draw_duplicate_warning(layout, context):
     """活动物体所在的资产被复制过时, 提示原因并给出改正按钮"""
     root = asset.duplicated_root(context.active_object)
@@ -465,6 +644,15 @@ def _draw_duplicate_warning(layout, context):
     box.label(text="This asset was duplicated", text_ctxt=CONTEXT, icon="ERROR")
     box.label(text="Other tools refuse to work on it until it is unique", text_ctxt=CONTEXT)
     box.operator(QD_MESH_FRACTURE_OT_make_unique.bl_idname, icon="DUPLICATE")
+
+
+def _rebuild_label(method):
+    """选中已有资产准备原地重建时主按钮的提示文案"""
+    if method == "PARTS":
+        return tr(CONTEXT, "Rebuild from Parts")
+    if method == "UV_ISLANDS":
+        return tr(CONTEXT, "Rebuild by UV Islands")
+    return tr(CONTEXT, "Rebuild Fragments")
 
 
 class QD_MESH_FRACTURE_PT_main(ToolPanel, Panel):
@@ -484,18 +672,28 @@ class QD_MESH_FRACTURE_PT_main(ToolPanel, Panel):
         row.prop(owner, "method", expand=True)
         method = owner.method
         running = busy.busy()
+        draw_busy_notice(layout)
         ready = _can_apply(context, owner)
-        operator, icon = METHOD_BUTTONS[method]
-        primary_button(layout, operator.bl_idname, icon, ready and not running)
         roots, _reason = selected_assets(context)
+        operator, icon = METHOD_BUTTONS[method]
+        label = _rebuild_label(method) if roots else ""
+        primary_button(layout, operator.bl_idname, icon, ready and not running, text=label)
         if roots:
+            layout.label(
+                text="Rebuilding in place clears downstream physics, simulation and rig",
+                text_ctxt=CONTEXT,
+                icon="INFO",
+            )
             row = layout.row(align=True)
-            row.enabled = not running
-            variant = row.operator(
+            variant_row = row.row(align=True)
+            variant_row.enabled = ready and not running
+            variant = variant_row.operator(
                 operator.bl_idname, text="New Variant", text_ctxt=CONTEXT, icon="DUPLICATE"
             )
             variant.create_variant = True
-            row.operator(QD_MESH_FRACTURE_OT_revert.bl_idname, icon="LOOP_BACK")
+            revert_row = row.row(align=True)
+            revert_row.enabled = context.mode == "OBJECT" and not running
+            revert_row.operator(QD_MESH_FRACTURE_OT_revert.bl_idname, icon="LOOP_BACK")
             if len(roots) == 1:
                 draw_recipe_sync(layout, context, roots[0], pipeline.STAGE_FRACTURE)
         if not ready and "EDIT_MESH" in _modes(owner):
@@ -509,6 +707,90 @@ class QD_MESH_FRACTURE_PT_main(ToolPanel, Panel):
                 text="Select editable mesh objects in Object Mode", text_ctxt=CONTEXT, icon="INFO"
             )
         _draw_duplicate_warning(layout, context)
+
+
+class QD_MESH_FRACTURE_PT_edit(ToolPanel, Panel):
+    """碎块后编辑子面板 - 中分切, 铅笔直线切, 多块合并与名称重排"""
+
+    bl_label = "Edit Shards"
+    bl_description = "Split, merge or renumber shards of an existing fractured asset"
+    bl_translation_context = CONTEXT
+    bl_parent_id = "QD_MESH_FRACTURE_PT_main"
+    bl_options: ClassVar[set[str]] = {"DEFAULT_CLOSED"}
+    tool_id = TOOL_ID
+
+    def draw(self, context):
+        """根据当前选中的资产碎块动态启用切分, 合并与重排按钮"""
+        layout = self.layout
+        idle = not busy.busy()
+        in_object = context.mode == "OBJECT"
+        roots, _reason = selected_assets(context)
+        picked = [
+            obj
+            for obj in picked_objects(context)
+            if obj.type == "MESH"
+            and shards.asset_of(obj) is not None
+            and not shards.is_parent(obj)
+            and shards.PATH_MARK in obj
+        ]
+        single_asset = len(roots) == 1
+        root_id = shards.asset_of(roots[0]) if single_asset else None
+        same_asset_shards = [obj for obj in picked if shards.asset_of(obj) == root_id]
+        can_split = in_object and idle and single_asset and len(same_asset_shards) >= 1
+        can_merge = in_object and idle and single_asset and len(same_asset_shards) >= 2
+        can_renumber = in_object and idle and bool(roots)
+
+        if same_asset_shards:
+            text = tr(
+                CONTEXT,
+                "{count} shards selected in {name}",
+                count=len(same_asset_shards),
+                name=roots[0].name,
+            )
+            layout.label(text=text, translate=False, icon="MESH_DATA")
+        elif len(roots) > 1:
+            layout.label(
+                text="Select shards from one asset to split or merge",
+                text_ctxt=CONTEXT,
+                icon="INFO",
+            )
+        else:
+            layout.label(
+                text="Select shards of a fractured asset in Object Mode",
+                text_ctxt=CONTEXT,
+                icon="INFO",
+            )
+
+        split_row = layout.row(align=True)
+        split_row.enabled = can_split
+        split_row.operator(QD_MESH_FRACTURE_OT_split_bisect.bl_idname, icon="MOD_DECIM")
+        split_row.operator(QD_MESH_FRACTURE_OT_split_pencil.bl_idname, icon="GREASEPENCIL")
+
+        edit_row = layout.row(align=True)
+        merge_cell = edit_row.row(align=True)
+        merge_cell.enabled = can_merge
+        merge_cell.operator(QD_MESH_FRACTURE_OT_merge_shards.bl_idname, icon="AUTOMERGE_ON")
+        renum_cell = edit_row.row(align=True)
+        renum_cell.enabled = can_renumber
+        renum_cell.operator(QD_MESH_FRACTURE_OT_renumber_shards.bl_idname, icon="SORTALPHA")
+
+        layout.label(
+            text="Draw with Annotation Pencil before clicking Cut Along Pencil",
+            text_ctxt=CONTEXT,
+            icon="INFO",
+        )
+        if single_asset and any(
+            (
+                asset.physics_record(roots[0]) is not None,
+                asset.sim_record(roots[0]) is not None,
+                asset.rig_record(roots[0]) is not None,
+            )
+        ):
+            layout.label(
+                text="Editing shards clears downstream physics, simulation and rig",
+                text_ctxt=CONTEXT,
+                icon="INFO",
+            )
 
 
 METHOD_BUTTONS = {

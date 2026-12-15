@@ -2,20 +2,24 @@
 
 from typing import ClassVar
 
+import bpy
+from bpy.app.handlers import persistent
 from bpy.types import Operator, Panel
 
 from ...common import asset, busy
-from ...common.status import CURRENT, rig_status
+from ...common.status import CURRENT, rig_status, simulation_status
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
 from ...framework.contract import scene_settings
 from ...framework.longtask import LongTaskOperator
 from ...framework.operators import ToolOperator
 from ...framework.ui import (
+    Expand,
     ParamGroup,
     ToolPanel,
     active_rule,
     draw_assets,
+    draw_busy_notice,
     draw_fields,
     draw_recipe_sync,
     draw_stage_status,
@@ -26,49 +30,70 @@ from ...framework.ui import (
 from .api import build_rig_steps, check
 from .constants import CONTEXT, TOOL_ID
 from .core.check import ERROR, issue_text
-from .settings import ACTIVE_WHEN, SCHEMA
+from .settings import ACTIVE_WHEN, SCHEMA, SWAP
 
 STATUS_ROWS = 6
 ISSUE_ROWS = 5
-MAIN_FIELDS = (
-    "rig_mode",
-    "bind_still",
-    "merge_anchored",
-    "hidden_scale",
-    "idle_length",
-    "intact_hide_frame",
-    "shards_show_frame",
-)
+COMMON_MAIN_FIELDS = (Expand("rig_mode"), "bind_still", "merge_anchored")
+SWAP_FIELDS = ("hidden_scale", "idle_length", "intact_hide_frame", "shards_show_frame")
+MAIN_FIELDS = (*COMMON_MAIN_FIELDS, *SWAP_FIELDS)
 DETAIL_GROUPS = (
     ("static_distance", "static_angle"),
     ("max_bones_per_mesh", "max_bones_total"),
-    ("interior_uv", "interior_uv_scale"),
+    (Expand("interior_uv"), "interior_uv_scale"),
     ("ascii_names",),
 )
-DETAILS_ID = "qd_rig_details"
 
 _ISSUES = {}
 _param_active = active_rule(ACTIVE_WHEN)
 
 
-def _draw_settings(layout, owner):
-    """绑定设置"""
-    draw_fields(layout, owner, SCHEMA, MAIN_FIELDS, _param_active)
-    header, body = layout.panel(DETAILS_ID, default_closed=True)
-    header.label(text="Details", text_ctxt=CONTEXT)
-    if body is None:
-        return
+def clear_cache():
+    """清空检查结果缓存, 供切换文件或注销插件时释放旧数据"""
+    _ISSUES.clear()
+
+
+@persistent
+def _clear_on_load(*_args):
+    """打开其他 blend 文件前清空绑定检查结果, 避免残留跨文件旧问题"""
+    clear_cache()
+
+
+def register_cache_hooks():
+    """注册文件加载前缓存清理钩子并清空当前缓存"""
+    clear_cache()
+    if _clear_on_load not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_clear_on_load)
+
+
+def unregister_cache_hooks():
+    """注销文件加载前缓存清理钩子并释放缓存"""
+    if _clear_on_load in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_clear_on_load)
+    clear_cache()
+
+
+def _draw_main_settings(layout, owner):
+    """绑定设置: 原物体切换专属字段仅在原物体切换模式下显示, 避免默认模式大片灰区"""
+    fields = MAIN_FIELDS if owner.rig_mode == SWAP else COMMON_MAIN_FIELDS
+    draw_fields(layout, owner, SCHEMA, fields, _param_active)
+
+
+def _draw_details(layout, owner):
+    """详细设置: 平级折叠子面板, 按用途分组留空"""
     for index, group in enumerate(DETAIL_GROUPS):
         if index:
-            body.separator()
-        draw_fields(body, owner, SCHEMA, group, _param_active)
+            layout.separator()
+        draw_fields(layout, owner, SCHEMA, group, _param_active)
 
 
 GROUPS = (
+    ParamGroup("Rig Settings", MAIN_FIELDS, draw=_draw_main_settings),
     ParamGroup(
-        "Rig Settings",
-        (*MAIN_FIELDS, *(key for group in DETAIL_GROUPS for key in group)),
-        draw=_draw_settings,
+        "Details",
+        tuple(item for group in DETAIL_GROUPS for item in group),
+        draw=_draw_details,
+        closed=True,
     ),
 )
 
@@ -123,6 +148,7 @@ class QD_RIG_OT_build(LongTaskOperator, Operator):
     )
     bl_translation_context = CONTEXT
     bl_options: ClassVar[set[str]] = {"UNDO", "INTERNAL"}
+    task_tag = "rig"
 
     def begin(self, context):
         """读完选中的资产与面板参数, 返回构建的生成器"""
@@ -272,6 +298,7 @@ class QD_RIG_PT_main(ToolPanel, Panel):
     bl_label = "Rigging"
     bl_description = "Build a skeleton and skinned meshes from the baked simulation"
     bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"DEFAULT_CLOSED"}
     tool_id = TOOL_ID
 
     def draw(self, context):
@@ -280,15 +307,22 @@ class QD_RIG_PT_main(ToolPanel, Panel):
         roots = draw_assets(layout, context)
         if roots:
             _draw_statuses(layout, context, roots)
-        running = busy.busy()
-        if running:
-            layout.label(text="Building, press Esc to cancel", text_ctxt=CONTEXT, icon="TIME")
-        ready = bool(roots) and not running
-        primary_button(layout, QD_RIG_OT_build.bl_idname, "ARMATURE_DATA", ready)
+        draw_busy_notice(layout, "rig", tr(CONTEXT, "Building, press Esc to cancel"))
+        idle = not busy.busy()
+        scene = context.scene
+        can_build = bool(roots) and all(simulation_status(r, scene).state == CURRENT for r in roots)
+        can_check = bool(roots) and all(asset.rig_record(r) is not None for r in roots)
+        has_rig = any(
+            asset.rig_record(r) is not None or asset.rig_collection(r) is not None for r in roots
+        )
+        primary_button(layout, QD_RIG_OT_build.bl_idname, "ARMATURE_DATA", can_build and idle)
         row = layout.row(align=True)
-        row.enabled = ready
-        row.operator(QD_RIG_OT_check.bl_idname, icon="CHECKMARK")
-        row.operator(QD_RIG_OT_clear.bl_idname, icon="X")
+        check_row = row.row(align=True)
+        check_row.enabled = can_check and idle
+        check_row.operator(QD_RIG_OT_check.bl_idname, icon="CHECKMARK")
+        clear_row = row.row(align=True)
+        clear_row.enabled = has_rig and idle
+        clear_row.operator(QD_RIG_OT_clear.bl_idname, icon="X")
 
 
 SUBPANELS = parameter_panels(QD_RIG_PT_main, SCHEMA, (), GROUPS, _param_active)

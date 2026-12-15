@@ -54,6 +54,7 @@
     "Outdated": "已过期",
     "The source object of \"{name}\" is gone; a projectile needs it to find where it hits": "“{name}”的源物体已被删除，弹道需要它来求出命中位置",
     "Another task is running": "已有任务正在运行",
+    "Another task is running, press Esc to cancel": "已有其他任务正在运行，按 Esc 取消",
     "An exported file is missing": "有导出的文件不见了",
     "The export collection is missing": "导出集合不见了",
     "The rig was built again": "绑定已重新构建",

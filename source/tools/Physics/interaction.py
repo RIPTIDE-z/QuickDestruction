@@ -4,7 +4,7 @@ from typing import ClassVar
 
 from bpy.types import Operator, Panel
 
-from ...common import asset, busy
+from ...common import asset, busy, shards
 from ...common.blender_context import select_only
 from ...common.status import CURRENT, physics_status
 from ...common.translate import tr, tr_report
@@ -17,9 +17,11 @@ from ...framework.ui import (
     ToolPanel,
     active_rule,
     draw_assets,
+    draw_busy_notice,
     draw_fields,
     draw_recipe_sync,
     draw_stage_status,
+    insert_panel,
     parameter_panels,
     picked_objects,
     primary_button,
@@ -270,6 +272,7 @@ class QD_PHYSICS_PT_main(ToolPanel, Panel):
     bl_label = "Physics"
     bl_description = "Rigid body material and behavior of fractured assets"
     bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"DEFAULT_CLOSED"}
     tool_id = TOOL_ID
 
     def draw(self, context):
@@ -278,12 +281,21 @@ class QD_PHYSICS_PT_main(ToolPanel, Panel):
         roots = draw_assets(layout, context)
         if roots:
             _draw_statuses(layout, context, roots)
-        ready = bool(roots) and not busy.busy()
+        draw_busy_notice(layout)
+        idle = not busy.busy()
+        ready = bool(roots) and idle
+        has_physics = any(asset.physics_record(r) is not None for r in roots)
+        can_reset_rest = bool(roots) and all(
+            asset.physics_record(r) is not None and asset.sim_record(r) is None for r in roots
+        )
         primary_button(layout, QD_PHYSICS_OT_apply.bl_idname, "PHYSICS", ready)
         row = layout.row(align=True)
-        row.enabled = ready
-        row.operator(QD_PHYSICS_OT_remove.bl_idname, icon="X")
-        row.operator(QD_PHYSICS_OT_reset_rest.bl_idname, icon="ARMATURE_DATA")
+        remove_row = row.row(align=True)
+        remove_row.enabled = has_physics and idle
+        remove_row.operator(QD_PHYSICS_OT_remove.bl_idname, icon="X")
+        rest_row = row.row(align=True)
+        rest_row.enabled = can_reset_rest and idle
+        rest_row.operator(QD_PHYSICS_OT_reset_rest.bl_idname, icon="ARMATURE_DATA")
 
 
 def _pinned_count(roots):
@@ -315,10 +327,19 @@ class QD_PHYSICS_PT_pinned(ToolPanel, Panel):
         else:
             layout.label(text="No shards pinned", text_ctxt=CONTEXT, icon="UNPINNED")
         idle = not busy.busy()
+        # 仅当选中物体中实际包含属于当前目标资产的最终碎块时才启用固定/取消固定, 避免仅选源物体时点击报错
+        root_ids = {shards.asset_of(r) for r in roots}
+        has_picked_shard = any(
+            shards.asset_of(obj) in root_ids and not shards.is_parent(obj)
+            for obj in picked_objects(context)
+        )
         row = layout.row(align=True)
-        row.enabled = bool(roots) and idle
-        row.operator(QD_PHYSICS_OT_pin.bl_idname, icon="PINNED")
-        row.operator(QD_PHYSICS_OT_unpin.bl_idname, icon="UNPINNED")
+        pin_row = row.row(align=True)
+        pin_row.enabled = bool(roots) and has_picked_shard and idle
+        pin_row.operator(QD_PHYSICS_OT_pin.bl_idname, icon="PINNED")
+        unpin_row = row.row(align=True)
+        unpin_row.enabled = bool(roots) and has_picked_shard and count > 0 and idle
+        unpin_row.operator(QD_PHYSICS_OT_unpin.bl_idname, icon="UNPINNED")
         row = layout.row(align=True)
         row.enabled = bool(roots) and count > 0 and idle
         row.operator(QD_PHYSICS_OT_select_pinned.bl_idname, icon="RESTRICT_SELECT_OFF")
@@ -326,4 +347,7 @@ class QD_PHYSICS_PT_pinned(ToolPanel, Panel):
 
 
 SUBPANELS = parameter_panels(QD_PHYSICS_PT_main, SCHEMA, (), GROUPS, _param_active)
-PANELS = (QD_PHYSICS_PT_main, *SUBPANELS[:-1], QD_PHYSICS_PT_pinned, SUBPANELS[-1])
+PANELS = (
+    QD_PHYSICS_PT_main,
+    *insert_panel(SUBPANELS, QD_PHYSICS_PT_pinned, before="QD_PHYSICS_PT_main_collision"),
+)

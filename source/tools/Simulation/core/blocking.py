@@ -241,6 +241,8 @@ class Wall:
     version: int = 0
     # 包围球半径, 原点在质心, 球心就是世界矩阵的位置
     radius: float = 0.0
+    # 由碰撞体在线释放的帧号; 到达或晚于该帧时不再当作静止墙挡路
+    released: int | None = None
     # 世界网格的求交树与世界矩阵缓存, 键为 (版本, 网格格数); 留在原位时键为 (0, 0)
     trees: dict = field(default_factory=dict)
 
@@ -266,8 +268,16 @@ class Walls:
         self._items += [self._environment(obj) for obj in self._environment_bodies(scene)]
         # 有起动事件的碎块墙: 参与者标识 -> 墙, 起动者的判定结果据此取回
         self._owned = {id(wall.owner): wall for wall in self._items if wall.event is not None}
+        # 全部碎块墙索引, 供碰撞体在线释放碎块时按参与者快速标记
+        self._by_owner = {id(wall.owner): wall for wall in self._items if wall.owner is not None}
         self._index()
         self._settle()
+
+    def release(self, participant, frame):
+        """标记碎块已在 frame 帧被碰撞体在线释放, 后续不再当作静止墙阻挡邻居"""
+        wall = self._by_owner.get(id(participant))
+        if wall is not None and (wall.released is None or frame < wall.released):
+            wall.released = frame
 
     def _index(self):
         """碎块墙按包围盒中心建空间索引; 环境墙往往很大, 不进索引, 每次直接检查"""
@@ -380,6 +390,9 @@ class Walls:
         grid 起动者走到的网格格数
         返回 (求交树, 世界矩阵); 不参与判定时为 None
         """
+        # 碰撞体在线释放的碎块已离开或正离开原位, 不再挡住其他起动者
+        if wall.released is not None and wall.released <= frame:
+            return None
         event = wall.event
         # 墙比起动者更早起动: 它此刻的位置未知, 不参与
         if event is not None and event.frame < frame:

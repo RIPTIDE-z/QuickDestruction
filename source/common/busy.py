@@ -15,6 +15,8 @@ BUSY_MESSAGE = "Another task is running"
 
 # 正在运行的任务, 最多一个; 元素是任务的取消函数, 载入文件与停用插件时靠它取消任务
 RUNNING = []
+# 与 RUNNING 一一对应的任务标签, 供侧栏区分当前运行的任务来源
+_TAGS = {}
 
 
 class BusyError(DomainError):
@@ -29,6 +31,16 @@ def busy():
     return bool(RUNNING)
 
 
+def active_tag():
+    """当前正在运行任务的标签, 用于界面展示准确的任务状态
+
+    返回 标签字符串; 没有任务运行时返回空串
+    """
+    if not RUNNING:
+        return ""
+    return _TAGS.get(RUNNING[0], "")
+
+
 def ensure_idle():
     """要求当前没有任务在运行
 
@@ -38,14 +50,17 @@ def ensure_idle():
         raise BusyError(BUSY_MESSAGE)
 
 
-def claim(abort):
+def claim(abort, tag=""):
     """登记一个任务, 已有任务时抛出 BusyError
 
     abort 取消这个任务的无参函数, 不会被调用除非载入文件或停用插件
+    tag 任务标签 (如 "simulation", "rig", "pipeline"), 缺省为空串
     """
     # 先检查再登记: 同一时间只允许一个任务, 后来者直接被拒绝
     ensure_idle()
     RUNNING.append(abort)
+    if tag:
+        _TAGS[abort] = tag
 
 
 def release(abort):
@@ -56,6 +71,7 @@ def release(abort):
     # 任务可能已被 abort_all 清掉, 重复解除不报错
     if abort in RUNNING:
         RUNNING.remove(abort)
+    _TAGS.pop(abort, None)
 
 
 def abort_all():
@@ -64,6 +80,7 @@ def abort_all():
     # 不清空会让锁一直非空, 之后所有烘焙与物理入口都被拒绝
     running = list(RUNNING)
     RUNNING.clear()
+    _TAGS.clear()
     for abort in running:
         try:
             abort()

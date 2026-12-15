@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from bpy.types import Panel
 
-from ..common import asset
+from ..common import asset, busy
 from ..common.status import CURRENT, OUTDATED
 from ..common.translate import tr
 from . import pipeline, presets
@@ -64,6 +64,7 @@ class ParamGroup(NamedTuple):
     popover: bool = False
     draw: Callable | None = None
     show: Callable | None = None
+    draw_context: Callable | None = None
 
 
 def field_keys(fields):
@@ -196,6 +197,25 @@ def draw_stage_status(layout, title, status):
         reason.label(text=tr(CONTEXT, status.reason), translate=False)
 
 
+def draw_busy_notice(layout, own_tag="", own_text=""):
+    """有长任务运行时绘制统一提示: 匹配本面板任务标签显示专属文案, 否则显示通用提示
+
+    layout 要绘制到的布局
+    own_tag 本面板长任务标签 (空串表示本面板无独立长任务)
+    own_text 本面板已翻译的专属提示文案 (由调用方通过 tr(CONTEXT, ...) 生成)
+    """
+    if not busy.busy():
+        return
+    if own_tag and own_text and busy.active_tag() == own_tag:
+        layout.label(text=own_text, translate=False, icon="TIME")
+        return
+    layout.label(
+        text="Another task is running, press Esc to cancel",
+        text_ctxt=CONTEXT,
+        icon="TIME",
+    )
+
+
 def draw_recipe_sync(layout, context, root, stage_id):
     """面板参数与单个资产该阶段已生效配方不一致时, 画出统一提示与一键载入按钮
 
@@ -208,16 +228,41 @@ def draw_recipe_sync(layout, context, root, stage_id):
         return
     box = layout.box()
     box.label(text="The panel differs from the applied settings", text_ctxt=CONTEXT, icon="INFO")
-    op = box.operator(QD_OT_load_recipe.bl_idname, icon="IMPORT")
+    row = box.row()
+    row.enabled = not busy.busy()
+    op = row.operator(QD_OT_load_recipe.bl_idname, icon="IMPORT")
     op.stage_id = stage_id
 
 
-def primary_button(layout, operator, icon, enabled=True):
-    """工具的主按钮: 加高并画成按下状态, 取主题强调色"""
+def primary_button(layout, operator, icon, enabled=True, *, text=""):
+    """工具的主按钮: 启用时加高并取主题强调色, 禁用时取消按下态避免抢视觉焦点
+
+    text 可选的已翻译按钮文案 (由调用方通过 tr(CONTEXT, ...) 生成), 为空时使用算子默认标题
+    """
     column = layout.column()
     column.enabled = enabled
     column.scale_y = 1.4
-    column.operator(operator, icon=icon, depress=True)
+    if text:
+        column.operator(operator, text=text, translate=False, icon=icon, depress=enabled)
+    else:
+        column.operator(operator, icon=icon, depress=enabled)
+
+
+def insert_panel(panels, panel, *, before):
+    """把自定义子面板按类名显式插入到参数子面板序列中指定面板之前
+
+    panels 面板类元组或列表
+    panel 待插入的面板类
+    before 目标参照面板的类名
+    返回 插入后的面板类元组
+    """
+    ordered = list(panels)
+    index = next(
+        (idx for idx, cls in enumerate(ordered) if cls.__name__ == before),
+        len(ordered),
+    )
+    ordered.insert(index, panel)
+    return tuple(ordered)
 
 
 def picked_objects(context):
@@ -269,6 +314,9 @@ def _group_draw(tool_id, schema, group, active):
     def draw(self, context):
         """绘制本组字段"""
         owner = scene_settings(context, tool_id)
+        if group.draw_context:
+            group.draw_context(self.layout, owner, context)
+            return
         if group.draw:
             group.draw(self.layout, owner)
             return

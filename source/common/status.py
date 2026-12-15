@@ -137,7 +137,7 @@ def environment_signature(scene):
         return ""
     parts = []
     for obj in sorted(world.collection.objects, key=lambda item: item.name):
-        if shards.asset_of(obj) is not None:
+        if shards.asset_of(obj) is not None or drivers.role_of(obj) == drivers.COLLIDER:
             continue
         matrix = ",".join(_number(value) for row in obj.matrix_basis for value in row)
         body = obj.rigid_body

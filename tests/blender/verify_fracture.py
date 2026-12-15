@@ -209,9 +209,11 @@ def keep_parents_run(rounds, remove):
     return cut([source], config, "Out")
 
 
-def expected_name(obj):
-    """按路径推出的名字: 源物体名, 后缀, 每层三位序号"""
-    return "_".join(("Src", "cell", *(f"{index:03d}" for index in obj[shard_contract.PATH_MARK])))
+def expected_parent_name(obj, total):
+    """按路径推出的保留父碎块名字: 源物体名, 后缀, P<层>, 每层补零序号"""
+    path = tuple(obj[shard_contract.PATH_MARK])
+    digits = max(3, len(str(max(1, total))))
+    return "_".join(("Src", "cell", f"P{len(path)}", *(f"{index:0{digits}d}" for index in path)))
 
 
 def check_parents(rounds, result, parents):
@@ -248,9 +250,14 @@ def check_parents(rounds, result, parents):
         not any(face.hide for obj in parents for face in obj.data.polygons),
     )
     names = [obj.name for obj in everything]
+    ordered_leaves = sorted(leaves, key=shard_contract.path_of)
+    leaf_digits = max(3, len(str(max(1, len(ordered_leaves)))))
+    expected_leaves = [f"Src_cell_{i:0{leaf_digits}d}" for i in range(1, len(ordered_leaves) + 1)]
     check(
-        f"{rounds} 轮 名字由路径决定且不重复",
-        all(obj.name == expected_name(obj) for obj in everything),
+        f"{rounds} 轮 最终碎块平铺命名且父子名不重复",
+        [obj.name for obj in ordered_leaves] == expected_leaves
+        and all(obj.name == expected_parent_name(obj, len(parents)) for obj in parents)
+        and len(set(names)) == len(names),
         str(sorted(names)[:3]),
     )
     check(
@@ -799,11 +806,15 @@ def case_naming():
     groups = [coll.name for coll in bpy.data.collections if coll.name != "Out"]
     check("多源碎块没有重名后缀", not any("." in name for name in names), str(names[:3]))
     check(
-        "碎块名带源物体名与两层序号",
+        "碎块名带源物体名与平铺三位序号",
         all(
-            name.startswith(("A_cell_", "B_cell_", "非常")) and name.count("_") >= 3
+            name.startswith(("A_cell_", "B_cell_", "非常"))
+            and name.count("_") == 2
+            and len(name.rsplit("_", 1)[1]) == 3
+            and name.rsplit("_", 1)[1].isdigit()
             for name in names
         ),
+        str(names[:5]),
     )
     check("集合没有重名后缀", groups and not any("." in name for name in groups), str(groups))
     output = bpy.data.collections["Out"]

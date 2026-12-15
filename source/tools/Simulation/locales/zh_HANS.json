@@ -22,6 +22,7 @@
     "Apply physics before simulating": "请先应用物理再模拟",
     "Apply physics to \"{name}\" first": "请先为“{name}”应用物理",
     "End Frame must be after Start Frame": "结束帧必须晚于起始帧",
+    "Scene range: {start} to {end}": "当前场景帧范围：{start} 到 {end}",
     "Shard \"{name}\" has its own animation; clear it before simulating": "碎块“{name}”带有自己的动画，请先清除再模拟",
     "Status": "状态",
     "({count} starts were held back by frozen or fixed bodies; Sleeping lets impacts pass on)": "（{count} 次起动被冻结或固定的物体挡住；改用休眠可以让撞击继续传递）",

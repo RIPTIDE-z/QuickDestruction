@@ -437,19 +437,8 @@ PROPERTY_SPECS = {
         {
             "name": "Shard Suffix",
             "description": "Suffix of the shard names, added after the source name and followed "
-            "by one index per cut level, such as Cube_cell_003_002.",
+            "by a flat index starting at 001 (or 0001 for 1000+ shards), such as Cube_cell_001.",
             "default": "cell",
-        },
-    ),
-    # 碎块名里序号的最小位数
-    "shard_index_padding": (
-        "IntProperty",
-        {
-            "name": "Index Digits",
-            "description": "Minimum digits of each index in the shard names, zero padded.",
-            "min": 0,
-            "max": 8,
-            "default": 3,
         },
     ),
     # 调试: 显示扰动后的种子点

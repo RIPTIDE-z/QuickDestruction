@@ -14,6 +14,8 @@ from .interaction import (
     QD_SIMULATION_OT_bake,
     QD_SIMULATION_OT_reset,
     QD_SIMULATION_PT_main,
+    register_cache_hooks,
+    unregister_cache_hooks,
 )
 from .settings import SCHEMA
 
@@ -42,5 +44,6 @@ TOOL = ToolSpec(
     ),
     schema=SCHEMA,
     presets=True,
+    hooks=((register_cache_hooks, unregister_cache_hooks),),
     stage=STAGE,
 )

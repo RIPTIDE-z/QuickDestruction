@@ -31,6 +31,7 @@ VORTEX = "VORTEX"
 ZONE = "ZONE"
 CURVE_FLOW = "CURVE_FLOW"
 PROJECTILE = "PROJECTILE"
+COLLIDER = "COLLIDER"
 
 # 以曲线或箭头射线为路径的角色
 PATH_ROLES = (CURVE_FLOW, PROJECTILE)
@@ -88,6 +89,12 @@ ROLE_FIELDS = {
         ("spread", "falloff", "core_ratio", "mass_response"),
         ("max_spin", "seed"),
     ),
+    COLLIDER: (
+        ("impact_scale", "contact_margin", "physical_collision", "collision_end_frame"),
+        ("spread_radius", "wave_speed", "speed"),
+        ("falloff", "core_ratio", "mass_response"),
+        ("spread", "max_spin", "seed"),
+    ),
     ZONE: (("zone_action",),),
 }
 
@@ -124,6 +131,12 @@ DRIVER_SPECS = {
                     "Projectile",
                     "A bullet along the arrow or curve that pierces the source solid and "
                     "throws shards at the entry, along the channel and at the exit.",
+                ),
+                (
+                    COLLIDER,
+                    "Collider",
+                    "An animated mesh that keeps shards still until contact, launches touched "
+                    "shards along its motion, and spreads the break outward.",
                 ),
             ),
             "default": NONE,
@@ -459,6 +472,69 @@ DRIVER_SPECS = {
             "default": False,
         },
     ),
+    # 碰撞体: 直接被撞到的碎块继承撞击模型速度的比例
+    "impact_scale": (
+        "FloatProperty",
+        {
+            "name": "Impact Transfer",
+            "description": "Fraction of the collider's velocity given to shards it touches "
+            "directly.",
+            "min": 0.0,
+            "max": 10.0,
+            "soft_max": 3.0,
+            "default": 1.0,
+        },
+    ),
+    # 碰撞体: 接触判定距离容差, 防止薄玻璃或高速穿模漏判
+    "contact_margin": (
+        "FloatProperty",
+        {
+            "name": "Contact Margin",
+            "description": "Extra distance around the collider mesh that counts as touching a "
+            "shard.",
+            "min": 0.0,
+            "max": 2.0,
+            "soft_max": 0.2,
+            "default": 0.02,
+            "subtype": "DISTANCE",
+            "unit": "LENGTH",
+        },
+    ),
+    # 碰撞体: 烘焙期间是否临时作为动画被动刚体参与真实碰撞防穿模
+    "physical_collision": (
+        "BoolProperty",
+        {
+            "name": "Collide with Shards",
+            "description": "Temporarily add the collider mesh as an animated passive rigid body "
+            "while baking so it physically pushes shards out of its path.",
+            "default": True,
+        },
+    ),
+    # 碰撞体: 在该帧之后停止与碎块的真实碰撞与直接撞击, 让碎块自由扩散; -1 表示全程保持碰撞
+    "collision_end_frame": (
+        "IntProperty",
+        {
+            "name": "Collision End Frame",
+            "description": "Stop colliding with shards after this frame so they scatter freely; "
+            "-1 keeps colliding for the whole simulation.",
+            "min": -1,
+            "default": -1,
+        },
+    ),
+    # 碰撞体: 从接触区域向外扩散碎裂的距离上限, 0 表示只碎直接碰到的区域
+    "spread_radius": (
+        "FloatProperty",
+        {
+            "name": "Spread Radius",
+            "description": "Distance from touched shards within which nearby shards also break "
+            "as a wave; 0 breaks only the shards touched directly.",
+            "min": 0.0,
+            "soft_max": 20.0,
+            "default": 1.5,
+            "subtype": "DISTANCE",
+            "unit": "LENGTH",
+        },
+    ),
     # 随机种子, 不移动驱动也能换一组随机方向与自转
     "seed": (
         "IntProperty",
@@ -543,6 +619,18 @@ class DriverSnapshot:
     exit_speed: float = 15.0
     # 弹道: 出口锥角, 弧度
     exit_spread: float = math.radians(35.0)
+    # 碰撞体: 直接接触碎块继承撞击体速度的倍率
+    impact_scale: float = 1.0
+    # 碰撞体: 接触判定容差, 世界单位
+    contact_margin: float = 0.02
+    # 碰撞体: 烘焙期间是否临时以动画被动刚体参与碰撞
+    physical_collision: bool = True
+    # 碰撞体: 在该帧之后停止与碎块碰撞, -1 表示不限
+    collision_end_frame: int = -1
+    # 碰撞体: 从接触区向外扩散碎裂的距离上限
+    spread_radius: float = 1.5
+    # 碰撞体: 动画曲线与网格拓扑的只读摘要, 改动 K 帧时触发模拟状态过期
+    animation_digest: str = ""
 
 
 def is_driver(obj):
@@ -672,6 +760,96 @@ def _tube_radius(obj, params):
     return DEFAULT_TUBE_RADIUS
 
 
+def _action_digest_parts(action, slot):
+    """提取单个动作槽位里全部曲线的关键帧摘要字符串列表"""
+    parts = [f"act:{action.name}"]
+    if slot is None:
+        return parts
+    from bpy_extras import anim_utils
+
+    bag = anim_utils.action_get_channelbag_for_slot(action, slot)
+    if bag is None:
+        return parts
+    for curve in sorted(bag.fcurves, key=lambda c: (c.data_path, c.array_index)):
+        pts = ",".join(f"{quantize(p.co[0])}:{quantize(p.co[1])}" for p in curve.keyframe_points)
+        parts.append(f"fc:{curve.data_path}[{curve.array_index}]={pts}")
+    return parts
+
+
+def _has_active_animation(anim):
+    """物体是否存在激活的动作, 未静音的 NLA 轨道或驱动器"""
+    if anim is None:
+        return False
+    return (
+        anim.action is not None
+        or any(not track.mute for track in anim.nla_tracks)
+        or bool(anim.drivers)
+    )
+
+
+def _object_anim_parts(obj):
+    """提取单个物体的动作, NLA 轨道与驱动器摘要片段; 无动画的父级/自身记录静态矩阵"""
+    parts = [f"obj:{obj.name}"]
+    anim = obj.animation_data
+    if not _has_active_animation(anim):
+        # 没有动画时 matrix_basis 不随时间轴帧变化, 纳入摘要可在调整对齐父级位置后正确触发过期
+        basis = ",".join(quantize(value) for row in obj.matrix_basis for value in row)
+        parts.append(f"basis:{basis}")
+        return parts
+    if anim.action is not None:
+        parts.extend(_action_digest_parts(anim.action, anim.action_slot))
+    for track in anim.nla_tracks:
+        if not track.mute:
+            strips = ",".join(
+                f"{s.name}:{quantize(s.frame_start)}:{quantize(s.frame_end)}:"
+                f"{quantize(s.action_frame_start)}:{quantize(s.action_frame_end)}"
+                for s in track.strips
+            )
+            parts.append(f"nla:{track.name}={strips}")
+    parts.append(f"drv:{len(anim.drivers)}")
+    return parts
+
+
+def _animation_digest(obj):
+    """碰撞体网格的轻量只读动画与拓扑摘要: K 帧变动时让模拟过期, 不切换帧号以确保绘制期安全
+
+    同时纳入父级链上的动画数据, 避免撞击体挂在动画父级下时改动父级动画漏判过期
+    obj 碰撞体网格物体
+    返回 十六进制摘要字符串
+    """
+    parts = []
+    mesh = obj.data
+    if mesh is not None and hasattr(mesh, "vertices"):
+        parts.append(f"mesh:{len(mesh.vertices)}:{len(mesh.polygons)}")
+    parts.extend(f"mod:{mod.type}:{mod.show_viewport}" for mod in obj.modifiers)
+    current = obj
+    while current is not None:
+        parts.extend(_object_anim_parts(current))
+        current = current.parent
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()
+
+
+# 单位 4x4 矩阵按行展开, 供碰撞体快照占位 (其位姿随时间轴变化, 不以单帧矩阵写入签名)
+IDENTITY_MATRIX = (
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+)
+
+
 def snapshot(obj):
     """读取驱动物体当前的世界变换与参数
 
@@ -682,22 +860,31 @@ def snapshot(obj):
     from mathutils import Matrix, Vector
 
     params = getattr(obj, ATTRIBUTE)
-    world = obj.matrix_world
-    # 作用空间 = 世界变换再乘显示尺寸; 它的逆把世界点换到单位球坐标
-    space = world @ Matrix.Scale(display_size(obj), 4)
-    # 退化的作用空间没有逆: inverted_safe 会给出零矩阵, 换算出的归一化距离恒为 0,
-    # 作用范围会变成整个场景, 推力与旋涡的轴也会变成零向量而让方向计算崩溃, 所以直接拒绝
-    if abs(space.to_3x3().determinant()) <= DEGENERATE_DETERMINANT:
-        raise DriverError(DEGENERATE_MESSAGE, name=obj.name)
-    inverse = space.inverted()
-    # 物体局部 Z 轴的世界方向, 推力与旋涡以它为轴
-    axis = (world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+    if params.role == COLLIDER:
+        # 碰撞体位姿由逐帧动画决定: 不用当前单帧矩阵参与快照, 防止拖动时间轴时误报驱动变化
+        center_tuple = (0.0, 0.0, 0.0)
+        axis_tuple = (0.0, 0.0, 1.0)
+        inverse_tuple = IDENTITY_MATRIX
+    else:
+        world = obj.matrix_world
+        # 作用空间 = 世界变换再乘显示尺寸; 它的逆把世界点换到单位球坐标
+        space = world @ Matrix.Scale(display_size(obj), 4)
+        # 退化的作用空间没有逆: inverted_safe 会给出零矩阵, 换算出的归一化距离恒为 0,
+        # 作用范围会变成整个场景, 推力与旋涡的轴也会变成零向量而让方向计算崩溃, 所以直接拒绝
+        if abs(space.to_3x3().determinant()) <= DEGENERATE_DETERMINANT:
+            raise DriverError(DEGENERATE_MESSAGE, name=obj.name)
+        inverse = space.inverted()
+        # 物体局部 Z 轴的世界方向, 推力与旋涡以它为轴
+        axis = (world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+        center_tuple = tuple(world.translation)
+        axis_tuple = tuple(axis)
+        inverse_tuple = tuple(value for row in inverse for value in row)
     return DriverSnapshot(
         name=obj.name,
         role=params.role,
-        center=tuple(world.translation),
-        axis=tuple(axis),
-        inverse=tuple(value for row in inverse for value in row),
+        center=center_tuple,
+        axis=axis_tuple,
+        inverse=inverse_tuple,
         frame=params.frame,
         speed=params.speed,
         falloff=params.falloff,
@@ -713,7 +900,7 @@ def snapshot(obj):
         rise=params.rise,
         zone_action=params.zone_action,
         box=obj.type == "EMPTY" and obj.empty_display_type == "CUBE",
-        path=_path_of(obj, params, tuple(world.translation), tuple(axis)),
+        path=_path_of(obj, params, center_tuple, axis_tuple),
         tube_radius=_tube_radius(obj, params),
         attraction=params.attraction,
         bullet_speed=params.bullet_speed,
@@ -725,6 +912,12 @@ def snapshot(obj):
         channel_speed=params.channel_speed,
         exit_speed=params.exit_speed,
         exit_spread=params.exit_spread,
+        impact_scale=params.impact_scale,
+        contact_margin=params.contact_margin,
+        physical_collision=params.physical_collision,
+        collision_end_frame=params.collision_end_frame,
+        spread_radius=params.spread_radius,
+        animation_digest=_animation_digest(obj) if params.role == COLLIDER else "",
     )
 
 

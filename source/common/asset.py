@@ -88,7 +88,7 @@ def capture_source_state(context, source):
 
 
 def restore_source_visibility(context, source, state):
-    """按快照恢复源物体的视口与渲染可见性
+    """按快照恢复源物体的视口与渲染可见性; 若源物体未被链接到当前场景, 自动补链到场景根集合
 
     context Blender 上下文
     source 源物体, 为 None 时什么也不做
@@ -96,6 +96,8 @@ def restore_source_visibility(context, source, state):
     """
     if source is None:
         return
+    if source.name not in context.scene.objects:
+        context.scene.collection.objects.link(source)
     data = state or {"hide_render": False, "hide_viewport": False}
     source.hide_render = bool(data.get("hide_render", False))
     if source.name in context.view_layer.objects:

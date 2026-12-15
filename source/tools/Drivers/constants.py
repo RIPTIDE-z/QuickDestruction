@@ -29,6 +29,7 @@ OBJECT_NAMES = {
     drivers.ZONE: "Zone",
     drivers.CURVE_FLOW: "CurveFlow",
     drivers.PROJECTILE: "Projectile",
+    drivers.COLLIDER: "Collider",
 }
 # 各角色在界面上的图标
 ROLE_ICONS = {
@@ -38,6 +39,7 @@ ROLE_ICONS = {
     drivers.ZONE: "MESH_CUBE",
     drivers.CURVE_FLOW: "FORCE_CURVE",
     drivers.PROJECTILE: "TRACKING_FORWARDS_SINGLE",
+    drivers.COLLIDER: "PHYSICS",
 }
 # 新建的曲线方向驱动的控制点, 曲线局部坐标: 沿 X 轴略微抬起的三点折线
 CURVE_POINTS = ((-2.0, 0.0, 0.0), (0.0, 0.0, 1.0), (2.0, 0.0, 0.0))

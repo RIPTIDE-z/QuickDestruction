@@ -13,6 +13,8 @@ from .interaction import (
     QD_RIG_OT_check,
     QD_RIG_OT_clear,
     QD_RIG_PT_main,
+    register_cache_hooks,
+    unregister_cache_hooks,
 )
 from .settings import SCHEMA
 
@@ -33,5 +35,6 @@ TOOL = ToolSpec(
     classes=(QD_RIG_OT_build, QD_RIG_OT_check, QD_RIG_OT_clear, QD_RIG_PT_main, *SUBPANELS),
     schema=SCHEMA,
     presets=True,
+    hooks=((register_cache_hooks, unregister_cache_hooks),),
     stage=STAGE,
 )
