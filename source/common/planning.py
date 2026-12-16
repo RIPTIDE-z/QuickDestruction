@@ -66,12 +66,11 @@ def rules_of(root):
         raise PlanError(RECORD_BROKEN_MESSAGE, name=root.name, detail=str(error)) from error
 
 
-def shard_info(shard, rest, asset_id):
+def shard_info(shard, rest):
     """碎块在静止姿态下的编译信息: 质心是原点的位置, 最低点与厚度由局部包围盒按静止姿态换算
 
     shard 碎块物体
     rest 碎块的静止世界矩阵
-    asset_id 资产标识, 用来拼出碎块的稳定键
     返回 impulse.ShardInfo
     """
     flat = vertex_coordinates(shard.data)
@@ -87,11 +86,9 @@ def shard_info(shard, rest, asset_id):
         (max(values) - min(values)) * abs(factor)
         for values, factor in zip((xs, ys, zs), scale, strict=True)
     ]
-    # 稳定键用资产标识加路径, 不依赖名字, 改名与复制都不影响
-    key = asset_id + "/" + "/".join(str(index) for index in shards.path_of(shard))
     body = shard.rigid_body
     return impulse.ShardInfo(
-        key=key,
+        key=shards.motion_key(shard, rest.translation),
         center=tuple(rest.translation),
         lowest=lowest + rest[2][3],
         mass=body.mass if body is not None else 0.0,
@@ -220,9 +217,8 @@ def compile_asset(root, snapshots, timing, depsgraph):
     返回 AssetPlan
     """
     items = asset.shards_of(root)
-    asset_id = shards.asset_of(root)
     rests = [asset.rest_matrix(shard) for shard in items]
-    infos = [shard_info(shard, rest, asset_id) for shard, rest in zip(items, rests, strict=True)]
+    infos = [shard_info(shard, rest) for shard, rest in zip(items, rests, strict=True)]
     rules = rules_of(root)
     strikes, flights = asset_strikes(root, snapshots, rules.resistance, depsgraph)
     plan = impulse.compile_plan(infos, snapshots, rules, timing, strikes)

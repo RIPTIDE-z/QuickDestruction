@@ -150,11 +150,10 @@ def _proxy_of(participant):
     verts = [matrix @ Vector(flat[idx : idx + 3]) for idx in range(0, len(flat), 3)]
     polygons = [tuple(poly.vertices) for poly in mesh.polygons]
     low, high = _bounds(verts)
-    key = participant.asset_id + "/" + "/".join(str(index) for index in shards.path_of(shard))
     body = shard.rigid_body
     return _ShardProxy(
         participant=participant,
-        key=key,
+        key=shards.motion_key(shard, matrix.translation),
         asset_id=participant.asset_id,
         center=matrix.translation.copy(),
         low=low,

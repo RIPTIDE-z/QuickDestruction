@@ -24,6 +24,12 @@ button:hover,select:hover{border-color:#6ee2cb}
 small{color:#94a3ba;font-size:12px}
 #error{color:#ffa898}
 @media(min-width:900px){#grid[data-count="4"]{grid-template-columns:1fr 1fr}#grid[data-count="4"] img{height:37vh}}
+@media(min-width:1000px){
+  #grid:is([data-count="5"],[data-count="6"]){grid-template-columns:repeat(3,1fr)}
+  #grid:is([data-count="7"],[data-count="8"]){grid-template-columns:repeat(4,1fr)}
+  #grid:is([data-count="5"],[data-count="6"],[data-count="7"],[data-count="8"]) figure:not(:fullscreen) img{height:clamp(190px,35vh,380px)}
+}
+#grid figure:fullscreen img{height:100vh}
 @media(max-width:650px){img{height:61vw}}
 </style>
 <main>

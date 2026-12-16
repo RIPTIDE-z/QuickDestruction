@@ -80,6 +80,14 @@ def path_of(shard):
     return tuple(shard[PATH_MARK])
 
 
+def motion_key(shard, center):
+    """资产内的驱动采样键, 同一份输入重新创建资产时也能重放随机流"""
+    # 新资产的 UUID 每次不同, 用静止质心区分不同位置的同路径碎块
+    # 只用于单资产计划和随机采样, 跨资产引用仍须携带资产标识
+    path = "/".join(map(str, path_of(shard)))
+    return path + "@" + ",".join(float(value or 0).hex() for value in center)
+
+
 def parent_path(shard):
     """碎块的父碎块路径
 

@@ -68,12 +68,73 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 | 检查 | qd_job。先看 execution、verification、publication，再看 checks。附 evidence_ref 展开每个碎块或轨迹的明细 |
 | 复核 | qd_verify。fracture_basic 仅验收几何，full 复查该交付目标的依赖。复核不生成新模型 |
 | 方案差异 | qd_compare。输入两个同源、同宿主、同帧、同目标的产物编号，差值方向为右减左 |
-| 视觉反馈 | qd_view。输入已发布模型的 artifact_ref、frame、view（front、top 或 iso）。CLI 返回含 Base64 的 PNG，MCP 则在 content 中另附 image。镜头按源物体构图，飞离原位置的碎块可能出画 |
+| 单帧快照 | qd_view。传已发布模型的 artifact_ref、frame、view。按当前碎块姿态单独取景，适合放大看细节 |
+| 整段审阅 | qd_plan_animation 规划连续帧和视角。qd_run 提交，qd_job 跟踪并查看验收，qd_frame 取回原始帧号对应的图片与实测数据 |
 | 受控试验 | qd_plan_experiment。传 snapshot_ref、source_ref、seed、limits、minimum、maximum。limits 是 2 到 4 个不同的种子上限，试验总预算 180 秒，按实际有效块数过滤，合格者优先推荐三角形少的方案 |
 | 选定试验 | qd_plan_select。传试验的 job_ref 与一个合格的 candidate_ref。提交后再次验收已有候选才发布，不重新破碎 |
 | 导出 | qd_plan_export。面向已发布的绑定，指定 engine 和 final_pose。独立作业回读 FBX 后才发布，不会写入普通更新的输出目录 |
 
+## 逐帧、多角度审阅破碎动画
+
+先准备已烘焙的作品。仅完成 qd_plan_fracture 的示例没有动画。下面沿用前文的 PowerShell 函数、$workspace 和 $result，要求 $result 来自目标为 simulation 或 rig 的成功构建。
+
+```powershell
+$review = Invoke-DestructionTool qd_plan_animation @{
+    artifact_ref=$result.artifact_ref
+    subject='fragments'
+    views=@('front','right','top','iso')
+    resolution=512
+}
+$review.timeline
+$review.estimated_bytes
+```
+
+如果输入来自 Blender 面板，先保存、登记并用 qd_inspect 检查。将上面的 artifact_ref 一行换成以下两个字段。用 $scene.assets 选定确切资产，不能混用不同快照的引用。
+
+```powershell
+    snapshot_ref=$scene.snapshot_ref
+    asset_refs=@($scene.assets[0].asset_ref)
+```
+
+默认审阅碎块。要检查绑定变形，改用 `subject='rig'`，需要已有有效绑定。默认四视角如上，另可选 back、left、bottom、rear_iso，共可指定 1 到 8 个不重复方向。分辨率可选 256、512、768。省略 start 和 end 会覆盖完整烘焙，两个端点均包含。不同烘焙区间的多个资产须显式指定共同起止帧。检查 timeline.full_range，局部通过只对所选区间有效。
+
+图片数等于帧数乘视角数。先检查空间估算和时间预算，确认后在 15 分钟内提交。大场景可先低分辨率查看全段，再用较高分辨率复查问题区间。
+
+```powershell
+$reviewKey = [guid]::NewGuid().ToString()
+$reviewJob = Invoke-DestructionTool qd_run @{ plan_ref=$review.plan_ref; request_key=$reviewKey }
+do {
+    Start-Sleep -Seconds 1
+    $report = Invoke-DestructionTool qd_job @{ job_ref=$reviewJob.job_ref }
+    $report.job_state
+    $report.progress
+} while ($report.job_state -in 'accepted','running','verifying','cancel_requested')
+if ($report.publication -eq 'published' -and $report.verification -eq 'passed') {
+    Join-Path $workspace "$($report.job_ref)\published\index.html"
+    $shot = Invoke-DestructionTool qd_frame @{
+        job_ref=$report.job_ref
+        frame=$report.timeline.start
+        view=$report.timeline.views[0]
+    }
+    $shot.motion
+    $shot.skin
+    $shot.edge_error_px
+    [IO.File]::WriteAllBytes((Join-Path $env:TEMP "$reviewKey.png"), [Convert]::FromBase64String($shot.image.data))
+} else {
+    $report.errors
+    $report.first_issues
+}
+```
+
+打开输出的 index.html，左右键逐帧，空格播放，点击单个画面放大。复制时带上整个 published 目录。不要把额外文件写进交付目录，宿主会核对文件集合。各方向在本段内锁定镜头，不同作业的取景可能不同。图片为碎块分色检查图，保留透明背景，不含原场景灯光、材质外观和无关物体。
+
+Agent 可以先看 qd_job 的报告，再用同一 job_ref 和 evidence_ref 翻页查看明细。MCP 的 qd_frame 在 content 内返回图片，CLI 在 image.data 内返回 Base64。motion.displaced 表示当前偏离静止姿态的块数，包含只旋转的块。最大位移以 Blender 单位计。skin 仅覆盖可映射且已显示的碎块，空数组表示该帧没有蒙皮测量。连续相同画面可来自起动前静止。
+
+若独立回读完成但验收失败，用 first_issues 里的 frame、view 调 qd_frame，image_status 为 diagnostic 的图片仅供排查。空图、贴边、投影不符、锚定漂移或蒙皮超差会阻止发布。中断、文件缺失或提前失败可能没有可读图片。工程检查通过后仍须审看动作节奏、遮挡与穿插。
+
 ## 读懂检查结论
+
+驱动随机采样使用碎块路径、静止世界质心和驱动种子。更换版本后已有烘焙保持原轨迹，重新烘焙的随机偏转和旋转可能改变。需要对比时，请固定构建版本、输入和场景设置，保存原作品并对照 playback 的 track_hash。跨机器或不同求解器版本的结果仍需单独验证。
 
 需要驱动时，在 qd_plan_build 中使用可选的 driver 对象。例如 `{"role":"EXPLOSION","location":[0,0,3],"radius":4,"speed":3,"frame":1}`。位置和半径使用世界空间 Blender 单位。起动帧必须早于结束帧。也可使用 PUSH 或 VORTEX。已有场景内的驱动仍然参与计算。多源版本作为整组派生，不接受静默缩小参与者集合。
 
