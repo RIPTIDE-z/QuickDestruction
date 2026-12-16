@@ -1,6 +1,8 @@
 {
   "locale": "zh_HANS",
   "interface": {
+    "Inspect Geometry": "检查几何",
+    "{name}: {valid} valid fragments, {invalid} invalid, {triangles} triangles": "{name}：有效碎块 {valid}，无效 {invalid}，三角形 {triangles}",
     "Destruction Pipeline": "破坏管线",
     "Update Pipeline": "更新管线",
     "Rollback Stage": "回退阶段",
@@ -35,6 +37,7 @@
     "{count} source objects with saved recipes": "已选中 {count} 个带历史配方的源物体"
   },
   "tooltips": {
+    "Measure evaluated fragments and report invalid meshes in the selected assets": "检查所选资产的实际求值网格，报告无效碎块和三角形数量",
     "Overview of all destruction stages with one-click update, cascade rollback and source restore": "总览全部破坏阶段状态，支持一键更新、级联回退与还原源物体",
     "Run outdated or pending stages in order using saved recipes, or rebuild selected source objects from their saved recipes; press Esc to cancel": "按保存的配方依次重跑过期或待执行阶段，或对带配方的源物体一键重建；按 Esc 可取消",
     "Cleanly roll back the selected assets to an earlier stage and clear all downstream stages": "将选中资产回退到指定前置阶段，并逆序清理全部下游产物",

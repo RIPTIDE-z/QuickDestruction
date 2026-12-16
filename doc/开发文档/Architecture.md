@@ -1,9 +1,15 @@
 # 架构与接口
 
+后台执行、观测与扩展入口见[产物插件与作业宿主](产物插件与作业宿主.md)。
+
 ## 分层
 
 ```text
 source/
+  domain/            纯 Python 产物图、意图与验收规则
+  application/       观测插件装配与证据报告
+  blender/           场景快照、工作进程用例、测量与文件回读
+  worker.py          独立进程入口
   __init__.py        扩展入口，延迟导入装配模块
   registration.py    工具清单、场景参数组与挂载参数组生成、阶段与框架算子注册、翻译合并与逆序清理
   framework/         工具与阶段契约、统一管线调度、通用预设、面板与算子基类、参数绘制、可取消模态长任务
@@ -46,7 +52,7 @@ flowchart TB
 | --- | --- |
 | `schema.py` | 参数规格：RNA 定义、读取、校验与预设写回 |
 | `shards.py` | 碎块标记：来源、层级、路径、所属资产、父碎块、静止姿态、质心原点偏移、手动固定标记；仅下标访问，不依赖 Blender |
-| `asset.py` | 资产契约（`FORMAT = 2`）：创建资产、解析与校验、重复与旧数据检测、按资产取碎块、静止矩阵、源物体可见性快照、JSON 阶段配方、各阶段生效记录、彻底拆除资产、场景会话记录 |
+| `asset.py` | 资产契约（`FORMAT = 3`），保存资产及作品版本、来源、静止矩阵、可见性、配方、阶段记录和共同会话 |
 | `drivers.py` | 驱动契约：`DRIVER_SCHEMA`（六种角色）、各角色显示字段、`DriverSnapshot`、退化变换检测、摘要量化、曲线折线化 |
 | `impulse.py` | 冲量模型：把驱动快照、碎块信息与弹道撞击编译成每块碎块的激活方式与起动事件；纯计算 |
 | `ballistics.py` | 弹道计算：穿越点配对、穿透预算扣减、入口坑/通道/出口坑撞击生成；纯计算 |
@@ -84,7 +90,7 @@ TOOL = ToolSpec(
 | `presets` | 是否启用通用预设（启用时必须提供 `schema`） |
 | `attachments` | 挂载到其他数据块的参数组 `Attachment(目标类型, 属性名, 规格)`；属性名须以 `qd_` 开头 |
 | `hooks` | `(启动函数, 停止函数)` 元组，注册层在类与挂载组之后启用，注销或失败时逆序停止（如 Drivers 的视口预览回调） |
-| `stage` | 可选的 `StageSpec`，声明管线阶段顺序、参数规格、执行生成器、清理函数、状态判定与是否自动更新，由 `framework/pipeline.py` 统一调度级联回退、配方同步与一键更新 |
+| `stage` | 可选的 `StageSpec`，声明直接依赖、观测器、验收规则、参数展开、执行生成器、清理函数、状态判定与是否自动更新 |
 
 | 接入规范 | 要求 |
 | --- | --- |
@@ -153,7 +159,7 @@ TOOL = ToolSpec(
 - 统一四轨两阶段事务（`common/transaction.py` `StageTransaction`）：物理、模拟烘焙与绑定构建共用一套事务机制。`scratch` 保存无论成败都必须还原的临时现场（如刚体世界参数、成员、当前帧）；`mutations`（`MutationLog`）记录写前快照并在失败或取消时逆序还原；`ledger`（`ObjectLedger`）追踪新建的物体、集合、网格、骨架与动作以便失败回收；`retire` 登记待替换的旧数据，仅在提交成功后执行删除且异常隔离。
 - 烘焙步骤：校验（不改场景）-> 编译计划（`planning.compile_asset`）与受阻判定（`blocking.Walls`）-> 写入临时设置与交接关键帧 -> 逐帧推进采样与途中再交接 -> 写新成果动作与弹体飞行动画 -> 提交记录与配方 -> `retire` 队列清理旧动作与旧绑定。
 - 起动受阻判定（`Simulation/core/blocking.py`）：将冻结碎块、锚定碎块以及环境里 `kinematic=False` 的启用被动网格刚体视为墙。对碎块按质心缩小 2% 分段采样并用 `BVHTree.overlap` 求交，去掉朝墙相对速度分量以沿墙滑动；受阻时单独测试去掉自转的平移，按“前方优先”的拓扑顺序加至多三轮处理同帧起动的邻块环。
-- 统一管线调度（`framework/pipeline.py`）：按 `StageSpec.order` 驱动严格逆序级联回退（`rollback_to`、`revert_to_source`、`purge_source_data`）与按各资产独立配方分组执行的增量更新/源物体重建（`update_pipeline_steps`、`rebuild_from_source_steps`），默认跳过 `auto_update=False` 的导出阶段。
+- 统一管线调度（`framework/pipeline.py`）根据 `StageSpec.needs` 拓扑排序。回退保留目标与前置依赖并逆序清理其他阶段。增量更新按资产各自目标和配方分组，遇到共同模拟配置冲突先拒绝。默认跳过 `auto_update=False` 的导出阶段。
 - 可取消长任务（`framework/longtask.py`）：管线更新、模拟烘焙与绑定构建共用模态长任务与 `common/busy.py` 全局运行锁。推进期间禁用写按钮、放行视口导航，按 Esc 关闭生成器即回滚；载入文件前（`load_pre`）与注销算子时通过运行锁统一取消并释放计时器、进度条与状态栏。
 
 ## 阶段 API

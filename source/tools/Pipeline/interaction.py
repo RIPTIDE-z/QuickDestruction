@@ -5,6 +5,7 @@ from typing import ClassVar
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator, Panel
 
+from ...blender.observations import Scope
 from ...common import asset, busy
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
@@ -37,6 +38,38 @@ def _recipe_sources(context):
             seen.add(obj.name)
             found.append(obj)
     return found
+
+
+class QD_PIPELINE_OT_inspect(ToolOperator, Operator):
+    """由用户触发求值, 面板绘制时不扫描网格"""
+
+    bl_idname = "qd_pipeline.inspect"
+    bl_label = "Inspect Geometry"
+    bl_description = "Measure evaluated fragments and report invalid meshes in the selected assets"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"INTERNAL"}
+
+    def run(self, context):
+        busy.ensure_idle()
+        roots = asset.resolve(picked_objects(context))
+        inspector = pipeline.reviewer()
+        for root in roots:
+            result = inspector.review(
+                pipeline.STAGE_FRACTURE, Scope(context, root), "live_evaluated"
+            )
+            metrics = {row["metric"]: row["value"] for row in result["observations"]}
+            level = "INFO" if result["verification"] == "passed" else "WARNING"
+            self.report(
+                {level},
+                tr_report(
+                    CONTEXT,
+                    "{name}: {valid} valid fragments, {invalid} invalid, {triangles} triangles",
+                    name=root.name,
+                    valid=metrics["valid_fragments"],
+                    invalid=metrics["invalid_fragments"],
+                    triangles=metrics["triangles"],
+                ),
+            )
 
 
 class QD_PIPELINE_OT_update(LongTaskOperator, Operator):
@@ -309,6 +342,7 @@ class QD_PIPELINE_PT_main(ToolPanel, Panel):
         primary_button(layout, QD_PIPELINE_OT_update.bl_idname, "FILE_REFRESH", can_update)
         row = layout.row(align=True)
         row.enabled = bool(roots) and not running
+        row.operator(QD_PIPELINE_OT_inspect.bl_idname, icon="VIEWZOOM")
         row.menu(QD_PIPELINE_MT_rollback.bl_idname, icon="LOOP_BACK")
         revert = row.operator(
             QD_PIPELINE_OT_rollback.bl_idname,

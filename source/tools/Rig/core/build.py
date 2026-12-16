@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 import bpy
 
+from ....blender.observations import keyframe_issues
 from ....common import asset, shards
 from ....common.names import material_names
 from ....common.status import CURRENT, simulation_status
@@ -40,6 +41,7 @@ from .partition import ROOT_BONE, bone_name, partition
 
 # 没有模拟成果时的错误
 NO_SIMULATION_MESSAGE = 'Asset "{name}" has no current simulation; bake it first'
+TRACK_GAP_MESSAGE = 'Incomplete simulation track for "{name}": {detail}. Bake again'
 # 碎块有父物体时的错误: 导出把碎块的世界姿态烘进骨架, 父级会让世界姿态与动画不一致
 PARENTED_MESSAGE = 'Shard "{name}" has a parent; unparent it first'
 # 模拟成果里没有锚定记录时的错误: 旧版本烘焙的成果
@@ -178,6 +180,8 @@ def _read(root):
     result = asset.sim_record(root)
     if result is None or asset.sim_action(root) is None:
         raise RigError(NO_SIMULATION_MESSAGE, name=root.name)
+    if issues := keyframe_issues(root):
+        raise RigError(TRACK_GAP_MESSAGE, name=root.name, detail=str(issues[0]))
     items = asset.shards_of(root)
     rests = []
     for shard in items:

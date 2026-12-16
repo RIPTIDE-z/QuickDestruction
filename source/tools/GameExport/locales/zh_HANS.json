@@ -1,6 +1,7 @@
 {
   "locale": "zh_HANS",
   "interface": {
+    "FBX export did not produce a valid file: {path}": "FBX 导出未生成有效文件：{path}",
     "-X": "-X",
     "-Y": "-Y",
     "-Z": "-Z",

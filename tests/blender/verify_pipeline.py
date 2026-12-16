@@ -98,7 +98,12 @@ def case_full_pipeline_lossless_rollback_and_update():
         ctx, [obj], {"first_cut_seeds": 6, "random_seed": 11, "hide_source": True}
     )
     root = f_res.source_to_asset[obj]
-    check("资产清单格式为 FORMAT=2", root.get(asset.FORMAT_MARK) == 2)
+    # 新版资产将逻辑身份与作品版本分离, 生成时必须拥有两种不同的标识
+    check("资产清单格式为 FORMAT=3", root.get(asset.FORMAT_MARK) == 3)
+    check(
+        "生成独立的作品版本",
+        bool(asset.revision(root)) and asset.revision(root) != shards.asset_of(root),
+    )
     check(
         "切割前源物体可见性快照完整保存",
         asset.source_state_of(root) == {"hide_viewport": False, "hide_render": True},

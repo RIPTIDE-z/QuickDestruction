@@ -1,0 +1,429 @@
+"""独立进程中的动画观测, 同一视角使用整段运动的固定镜头"""
+
+import colorsys
+import hashlib
+import json
+import math
+from array import array
+
+import bpy
+from mathutils import Quaternion, Vector
+
+from ..common import asset, shards
+from ..common.blender_context import evaluated_mesh
+from ..common.status import CURRENT, rig_status, simulation_status
+from ..domain.intent import VIEWS, frame_file
+from ..tools.Rig.constants import FACE_SHARD_ATTRIBUTE
+from ..tools.Rig.core.check import measure_skin, skin_tolerance
+from .observations import keyframe_issues
+
+
+def _roots(request):
+    lookup = asset.roots_by_id()
+    roots = [lookup[ref][0] for ref in request["asset_refs"]]
+    asset.validate(roots)
+    return roots
+
+
+def describe(context, request):
+    """只接受每个目标都具有可用轨迹的共同帧段, 不允许把不存在的帧钳到末帧"""
+    roots = _roots(request)
+    records = [asset.sim_record(root) for root in roots]
+    if not all(records):
+        raise ValueError("Bake the selected assets before animation review")
+    for root in roots:
+        state = rig_status if request["subject"] == "rig" else simulation_status
+        if state(root, context.scene).state != CURRENT:
+            raise ValueError(f"Outdated {request['subject']}: {root.name}")
+        if issues := keyframe_issues(root):
+            raise ValueError(f"Invalid baked track: {issues[0]}")
+    first = max(r["frame_start"] for r in records)
+    last = min(r["frame_end"] for r in records)
+    if (
+        len({(r["frame_start"], r["frame_end"]) for r in records}) > 1
+        and not {"start", "end"} <= request.keys()
+    ):
+        raise ValueError(f"Different bake ranges, specify a common interval within {first}..{last}")
+    start = request.get("start", first)
+    end = request.get("end", last)
+    if not first <= start <= end <= last:
+        raise ValueError(f"Expected frames within {first}..{last}")
+    count = (end - start + 1) * len(request["views"])
+    render = context.scene.render
+    return {
+        "start": start,
+        "end": end,
+        "views": request["views"],
+        "subject": request["subject"],
+        "resolution": request["resolution"],
+        "fps": render.fps / render.fps_base,
+        "frames": end - start + 1,
+        "images": count,
+        "full_range": all((r["frame_start"], r["frame_end"]) == (start, end) for r in records),
+    }
+
+
+def _objects(roots, subject):
+    if subject == "rig":
+        return [obj for root in roots for obj in asset.rig_objects(root)[1]]
+    return [obj for root in roots for obj in asset.shards_of(root)]
+
+
+def _bounds(objects, graph):
+    """每帧仅用求值包围盒的八个角做取景, 不缓存全段网格"""
+    corners = []
+    for obj in objects:
+        evaluated = obj.evaluated_get(graph)
+        corners.extend(evaluated.matrix_world @ Vector(c) for c in evaluated.bound_box)
+    if not corners or not all(math.isfinite(value) for p in corners for value in p):
+        raise ValueError("Missing or invalid geometry bounds")
+    return corners
+
+
+def _range(points):
+    low = Vector(tuple(min(p[i] for p in points) for i in range(3)))
+    high = Vector(tuple(max(p[i] for p in points) for i in range(3)))
+    return low, high
+
+
+def _frames(plan):
+    return range(plan["start"], plan["end"] + 1)
+
+
+def _cameras(context, objects, plan, folder):
+    """先扫描整段运动, 各视角在相机坐标系独立求边界, 播放中不追焦或缩放"""
+    rotations = {view: (-Vector(VIEWS[view])).to_track_quat("-Z", "Y") for view in plan["views"]}
+    extremes = {view: [] for view in rotations}
+    for frame in _frames(plan):
+        _cancel(folder)
+        context.scene.frame_set(frame)
+        points = _bounds(objects, context.evaluated_depsgraph_get())
+        for view, rotation in rotations.items():
+            transform = rotation.inverted().to_matrix()
+            extremes[view].extend(_range([transform @ p for p in points]))
+    cameras = {}
+    for view, rotation in rotations.items():
+        low, high = _range(extremes[view])
+        size = high - low
+        width = max(size.x, size.y) * 1.12
+        if width <= 1e-6:
+            raise ValueError("Degenerate preview bounds")
+        cameras[view] = {
+            "center": list(rotation @ ((low + high) * 0.5)),
+            "ortho_scale": width,
+            "distance": size.z * 0.5 + width,
+            "rotation": list(rotation),
+        }
+    return cameras
+
+
+def _set_mesh(obj, evaluated, graph, palette):
+    """变形网格逐帧替换, 释放上一帧副本避免内存随帧数增长"""
+    mesh = bpy.data.meshes.new_from_object(evaluated, depsgraph=graph)
+    mesh.materials.clear()
+    for mat in palette:
+        mesh.materials.append(mat)
+    origins = evaluated.data.attributes.get(FACE_SHARD_ATTRIBUTE)
+    for face in mesh.polygons:
+        face.material_index = (
+            max(0, origins.data[face.index].value) % len(palette) if len(palette) > 1 else 0
+        )
+        face.use_smooth = False
+    if obj is None:
+        return bpy.data.objects.new("Fragment", mesh)
+    previous = obj.data
+    obj.data = mesh
+    bpy.data.meshes.remove(previous)
+    return obj
+
+
+def _color(index):
+    mat = bpy.data.materials.new("Fragment")
+    # Cycles 使用着色节点, 只设置视口颜色会得到整片灰色
+    color = (*colorsys.hsv_to_rgb((index * 0.618 + 0.54) % 1, 0.82, 0.74), 1)
+    mat.diffuse_color = color
+    shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    shader.inputs["Base Color"].default_value = color
+    shader.inputs["Roughness"].default_value = 0.8
+    return mat
+
+
+def _scene(resolution, sequence):
+    scene = bpy.data.scenes.new("Inspection")
+    camera = bpy.data.objects.new("Check Camera", bpy.data.cameras.new("Check Camera"))
+    scene.collection.objects.link(camera)
+    camera.data.type = "ORTHO"
+    scene.camera = camera
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 4 if sequence else 8
+    scene.cycles.use_denoising = False
+    scene.world = bpy.data.worlds.new("Background")
+    background = next(n for n in scene.world.node_tree.nodes if n.type == "BACKGROUND")
+    background.inputs["Color"].default_value = (0.16, 0.19, 0.24, 1)
+    light = bpy.data.lights.new("Key", "SUN")
+    light.energy = 3
+    sun = bpy.data.objects.new("Key", light)
+    sun.rotation_euler = Vector((-0.4, 0.8, -1)).to_track_quat("-Z", "Y").to_euler()
+    scene.collection.objects.link(sun)
+    scene.render.resolution_x = scene.render.resolution_y = resolution
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.image_settings.color_depth = "8"
+    scene.render.film_transparent = True
+    return scene
+
+
+def _cancel(folder):
+    if (folder.parent / "cancel").exists():
+        raise InterruptedError("cancelled")
+
+
+def _place(camera, shot):
+    rotation = Quaternion(shot["rotation"])
+    camera.location = Vector(shot["center"]) + rotation @ Vector((0, 0, shot["distance"]))
+    camera.rotation_euler = rotation.to_euler()
+    camera.data.ortho_scale = shot["ortho_scale"]
+    camera.data.clip_start = shot["ortho_scale"] * 0.001
+    camera.data.clip_end = shot["distance"] * 3
+
+
+def _pose(objects, copies, scene, graph):
+    """普通刚体只更新世界矩阵, 蒙皮与带修改器的碎块按当前依赖图重新取网格"""
+    for index, source in enumerate(objects):
+        evaluated = source.evaluated_get(graph)
+        if index >= len(copies):
+            # 合并后的蒙皮网格按来源面着色, 整体底座没有碎块编号
+            origins = source.data.attributes.get(FACE_SHARD_ATTRIBUTE)
+            count = min(64, 1 + max((v.value for v in origins.data), default=0)) if origins else 1
+            palette = [_color(index + i) for i in range(max(1, count))]
+            obj = _set_mesh(None, evaluated, graph, palette)
+            scene.collection.objects.link(obj)
+            copies.append(obj)
+        elif source.modifiers or source.data.shape_keys or source.data.animation_data:
+            obj = copies[index]
+            _set_mesh(obj, evaluated, graph, list(obj.data.materials))
+        copies[index].matrix_world = evaluated.matrix_world.copy()
+
+
+def _pixels(path, size):
+    """读取落盘的 RGBA 图, 由前景透明度检查空图和贴边, 不以颜色数代替运动判断"""
+    image = bpy.data.images.load(str(path), check_existing=False)
+    try:
+        if tuple(image.size) != (size, size) or image.channels != 4:
+            raise ValueError("Invalid image dimensions or channels")
+        pixels = array("f", [0]) * len(image.pixels)
+        image.pixels.foreach_get(pixels)
+        colors = set()
+        low_x = low_y = size
+        high_x = high_y = -1
+        count = 0
+        for i, opacity in enumerate(pixels[3::4]):
+            if opacity < 0.1:
+                continue
+            count += 1
+            y, x = divmod(i, size)
+            low_x, high_x = min(x, low_x), max(x, high_x)
+            low_y, high_y = min(y, low_y), max(y, high_y)
+            if i % 11 == 0:
+                rgb = pixels[4 * i : 4 * i + 3]
+                if max(rgb) - min(rgb) > 0.15:
+                    colors.add(tuple(round(c * 15) for c in rgb))
+        return {
+            "foreground_pixels": count,
+            "color_bins": len(colors),
+            "pixel_hash": hashlib.sha256(pixels).hexdigest(),
+            "pixel_bounds": [low_x, low_y, high_x, high_y] if count else None,
+            "touches_border": bool(
+                count and (min(low_x, low_y) == 0 or max(high_x, high_y) == size - 1)
+            ),
+        }
+    finally:
+        bpy.data.images.remove(image)
+
+
+def _draw(context, objects, plan, folder, sequence):
+    cameras = _cameras(context, objects, plan, folder)
+    scene = _scene(plan["resolution"], sequence)
+    copies = []
+    done = 0
+    for frame in _frames(plan):
+        context.scene.frame_set(frame)
+        _pose(objects, copies, scene, context.evaluated_depsgraph_get())
+        for view, shot in cameras.items():
+            _cancel(folder)
+            _place(scene.camera, shot)
+            file = frame_file(frame, view) if sequence else "view.png"
+            scene.render.filepath = str(folder / file)
+            if "FINISHED" not in bpy.ops.render.render(scene=scene.name, write_still=True):
+                raise ValueError("Render cancelled")
+            done += 1
+            if sequence:
+                with (folder / "events.jsonl").open("a", encoding="utf-8") as stream:
+                    stream.write(
+                        json.dumps(
+                            {"done": done, "total": plan["images"], "frame": frame, "view": view}
+                        )
+                        + "\n"
+                    )
+    return cameras
+
+
+def render(context, request, folder):
+    """单帧和连续渲染使用同一求值路径, 单帧按当前姿态取景"""
+    roots = _roots(request)
+    if request["action"] == "animation":
+        plan = describe(context, request)
+        if plan != request["timeline"]:
+            raise ValueError("Animation changed after planning")
+        return {"cameras": _draw(context, _objects(roots, plan["subject"]), plan, folder, True)}
+    view = request["view"]
+    frame = request["frame"]
+    plan = {"start": frame, "end": frame, "views": [view], "resolution": 512}
+    shot = _draw(context, _objects(roots, "fragments"), plan, folder, False)[view]
+    stats = _pixels(folder / "view.png", 512)
+    if not stats["foreground_pixels"]:
+        raise ValueError("Empty preview")
+    return {
+        "frame": frame,
+        "view": view,
+        **shot,
+        "resolution": [512, 512],
+        "framing": "evaluated_bounds",
+        **stats,
+        "image_status": "generated",
+    }
+
+
+def _projection(objects, graph, shot, size):
+    """从原场景的求值顶点独立预测正交投影边界, 可发现渲染副本卡在旧帧"""
+    inverse = Quaternion(shot["rotation"]).inverted().to_matrix()
+    scale = size / shot["ortho_scale"]
+    offset = inverse @ Vector(shot["center"])
+    x0 = y0 = math.inf
+    x1 = y1 = -math.inf
+    for obj in objects:
+        with evaluated_mesh(obj, graph) as (evaluated, mesh):
+            transform = inverse.to_4x4() @ evaluated.matrix_world
+            for vertex in mesh.vertices:
+                x, y, _z = transform @ vertex.co
+                x0, x1 = min(x0, x), max(x1, x)
+                y0, y1 = min(y0, y), max(y1, y)
+    return [
+        round((value - center) * scale + size / 2)
+        for value, center in zip(
+            (x0, y0, x1, y1), (offset.x, offset.y, offset.x, offset.y), strict=True
+        )
+    ]
+
+
+def _check_image(path, expected, size):
+    """空图、越界、明显偏离实际姿态的画面均不能作为成功交付"""
+    stats = _pixels(path, size)
+    actual = stats["pixel_bounds"]
+    delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True)) if actual else None
+    issues = []
+    if not actual:
+        issues.append("EMPTY_FRAME")
+    elif stats["touches_border"]:
+        issues.append("FRAME_CLIPPED")
+    elif delta > max(3, size * 0.01):
+        issues.append("PROJECTION_MISMATCH")
+    return {
+        **stats,
+        "expected_bounds": expected,
+        "edge_error_px": delta,
+        "issues": issues,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+def _skin_checks(context, roots, plan):
+    """绑定检查覆盖请求内每个碎块可见帧, 其余帧只报告画面检查"""
+    results = {frame: [] for frame in _frames(plan)}
+    if plan["subject"] == "rig":
+        for root in roots:
+            record = asset.rig_record(root)
+            visible = [
+                f for f in results if record.get("show_frame") is None or f >= record["show_frame"]
+            ]
+            if not visible:
+                continue
+            sample = measure_skin(context, root, visible)
+            for frame in visible:
+                results[frame].append(
+                    {
+                        "asset_ref": shards.asset_of(root),
+                        "error_bu": sample.errors_by_frame[frame],
+                        "vertices": sample.vertices_per_frame,
+                        "tolerance_bu": skin_tolerance(record),
+                    }
+                )
+    return results
+
+
+def _motion(roots, graph):
+    """对比求值姿态和每块碎块的静止姿态, 与当前选区和上一张图片无关"""
+    count = 0
+    moved = 0
+    peak = 0.0
+    drift = []
+    for root in roots:
+        anchors = set(asset.sim_record(root).get("anchored", ()))
+        for i, obj in enumerate(asset.shards_of(root)):
+            initial = asset.rest_matrix(obj)
+            current = obj.evaluated_get(graph).matrix_world
+            distance = (current.translation - initial.translation).length
+            angle = initial.to_quaternion().rotation_difference(current.to_quaternion()).angle
+            if not math.isfinite(distance + angle):
+                raise ValueError("Non-finite transform")
+            count += 1
+            peak = max(peak, distance)
+            if max(distance, angle) > shards.STATIC_EPSILON:
+                moved += 1
+                if i in anchors:
+                    drift.append(obj.name)
+    return {"shards": count, "displaced": moved, "max_distance_bu": peak, "anchor_drift": drift}
+
+
+def verify(context, request, folder):
+    """新进程重新打开源场景, 逐帧回读 PNG, 证据页保留全部帧而非仅抽样"""
+    plan = request["timeline"]
+    roots = _roots(request)
+    objects = _objects(roots, plan["subject"])
+    skin = _skin_checks(context, roots, plan)
+    rows = []
+    last = {}
+    for frame in _frames(plan):
+        _cancel(folder)
+        context.scene.frame_set(frame)
+        graph = context.evaluated_depsgraph_get()
+        motion = _motion(roots, graph)
+        for view in plan["views"]:
+            name = frame_file(frame, view)
+            expected = _projection(objects, graph, request["cameras"][view], plan["resolution"])
+            stats = _check_image(folder.parent / "compute" / name, expected, plan["resolution"])
+            if motion["anchor_drift"]:
+                stats["issues"].append("ANCHOR_DRIFT")
+            if any(s["error_bu"] > s["tolerance_bu"] for s in skin[frame]):
+                stats["issues"].append("SKIN_MISMATCH")
+            row = {
+                "frame": frame,
+                "view": view,
+                "file": name,
+                "motion": motion,
+                "skin": skin[frame],
+                **stats,
+            }
+            row["unchanged_pixels"] = last.get(view) == stats["pixel_hash"]
+            last[view] = stats["pixel_hash"]
+            rows.append(row)
+            with (folder / "events.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(
+                    json.dumps(
+                        {"done": len(rows), "total": plan["images"], "frame": frame, "view": view}
+                    )
+                    + "\n"
+                )
+    return {"images": rows}

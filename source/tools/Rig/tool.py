@@ -3,9 +3,10 @@
 from pathlib import Path
 
 from ...common.status import rig_status
+from ...domain.evidence import Probe, Rule
 from ...framework.contract import StageSpec, ToolSpec
 from ...framework.pipeline import STAGE_RIG
-from .api import build_rig_steps, clear_rig_unlocked
+from .api import build_rig_steps, clear_rig_unlocked, observe_skin
 from .constants import TOOL_ID
 from .interaction import (
     SUBPANELS,
@@ -19,8 +20,10 @@ from .interaction import (
 from .settings import SCHEMA
 
 STAGE = StageSpec(
+    probes=(Probe("skin", observe_skin, ("skin_ok",)),),
+    rules=(Rule("skin_ok", "eq", True, "SKIN_MISMATCH"),),
     stage_id=STAGE_RIG,
-    order=4,
+    needs=("simulation",),
     label="Rig",
     tool_id=TOOL_ID,
     schema=SCHEMA,

@@ -5,7 +5,6 @@
 实现从任意下游阶段干净退回到未切割的源物体状态
 """
 
-import random
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -242,8 +241,6 @@ def _generate_unlocked(context, sources, config, *, rng=None, replace_existing=T
     """切割显式 sources 的无锁实现 (供公开入口与持锁管线调度共用)"""
     full = {"method": "CUT", **config}
     settings = SCHEMA.resolve(full)
-    if rng is None:
-        rng = random.Random(settings.random_seed)
     targets, existing = resolve_targets(sources, replace_existing=replace_existing)
     states = _capture_states(context, targets, existing)
     with preserve_selection(context):
@@ -267,7 +264,7 @@ def generate_fragments(context, sources, config, *, rng=None, replace_existing=T
     context Blender 上下文, 物体模式
     sources 源物体, 碎块或资产根集合序列
     config 参数字典
-    rng 局部随机流; 为 None 时按 random_seed 建立
+    rng 显式指定的共享随机流; 缺省时每个源各自按 random_seed 建立
     replace_existing 为真时原地替换已有资产, 为假时新建独立变体
     返回 MeshFractureResult
     """
@@ -443,6 +440,20 @@ def _edit_settings(root, config):
     return SCHEMA.resolve(merged)
 
 
+def _prepare_edit(context, root, config):
+    """先验证参数, 仅拆除依赖几何的产物, 保留碎块手工固定语义"""
+    settings = _edit_settings(root, config)
+    if _has_downstream(root) and pipeline.STAGES:
+        # 显式移除物理会清空固定标记, 但编辑必须让新碎块按父级规则继承
+        pinned = [obj for obj in asset.shards_of(root) if shards.is_pinned(obj)]
+        try:
+            pipeline.rollback_to(context, [root], pipeline.STAGE_FRACTURE)
+        finally:
+            for obj in pinned:
+                shards.set_pinned(obj, True)
+    return settings
+
+
 def split_shards(
     context,
     objects,
@@ -474,9 +485,7 @@ def split_shards(
         cut_plane = (point, normal)
         stroke_holder = (frame, stroke)
     # 校验全部通过后再回退下游, 避免因无笔画等输入错误误删已有的物理与模拟成果
-    if _has_downstream(root) and pipeline.STAGES:
-        pipeline.rollback_to(context, [root], pipeline.STAGE_FRACTURE)
-    settings = _edit_settings(root, config)
+    settings = _prepare_edit(context, root, config)
     with preserve_selection(context):
         result = edit.split_shards(context, root, targets, settings, plane=cut_plane)
     if clear_stroke and stroke_holder is not None:
@@ -497,9 +506,7 @@ def merge_shards(context, objects, config=None):
     """
     busy.ensure_idle()
     root, targets = edit.validate_targets(context, objects, minimum=2)
-    if _has_downstream(root) and pipeline.STAGES:
-        pipeline.rollback_to(context, [root], pipeline.STAGE_FRACTURE)
-    settings = _edit_settings(root, config)
+    settings = _prepare_edit(context, root, config)
     with preserve_selection(context):
         return edit.merge_shards(context, root, targets, settings)
 

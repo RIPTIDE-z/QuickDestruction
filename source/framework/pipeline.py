@@ -13,10 +13,13 @@ import json
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from ..application.review import Reviewer
 from ..common import asset, busy, shards
 from ..common.blender_context import restore_selection
 from ..common.errors import DomainError
 from ..common.status import CURRENT, NONE
+from ..domain.evidence import Profile
+from ..domain.graph import ConfigurationConflict, Product, ProductGraph
 from .contract import scene_settings
 
 # 虚拟第 0 阶段: 尚未切割的原始源物体
@@ -31,6 +34,9 @@ STAGE_EXPORT = "export"
 # 已注册的阶段表: stage_id -> StageSpec, 由 registration 在注册与注销时维护
 STAGES = {}
 
+SHARED_CONFLICT_MESSAGE = (
+    "Shared simulation settings differ. Bake the selected assets together with one configuration"
+)
 # 未注册指定阶段时的错误消息
 UNKNOWN_STAGE_MESSAGE = 'Unknown pipeline stage "{stage}"'
 # 选中的源物体没有历史配方且无可重建对象时的错误消息
@@ -82,33 +88,48 @@ class PipelineUpdateResult:
     executed_stages: tuple
 
 
-def register_stages(specs):
-    """登记全部工具声明的阶段并校验标识与顺序号唯一
+def product_graph(specs):
+    """从插件声明构造领域依赖图, 不能依赖 UI 排列顺序"""
+    return ProductGraph(Product(s.stage_id, s.needs, s.auto_update, s.shared_run) for s in specs)
 
-    specs StageSpec 序列
-    """
+
+def reviewer(specs=None):
+    """由依赖图合成验收配置, 每项产物自动继承所有前置的证据义务"""
+    specs = tuple(ordered_stages() if specs is None else specs)
+    graph = product_graph(specs)
+    profiles = []
+    for spec in specs:
+        if not spec.probes or not spec.rules:
+            raise ValueError(f"Missing observations for {spec.stage_id}")
+        needed = graph.dependencies([spec.stage_id])
+        chain = [item for item in specs if item.stage_id in needed]
+        profiles.append(
+            Profile(
+                spec.stage_id,
+                tuple(p.key for item in chain for p in item.probes),
+                tuple(r for item in chain for r in item.rules),
+            )
+        )
+    return Reviewer([p for spec in specs for p in spec.probes], profiles)
+
+
+def register_stages(specs):
+    """整图通过校验后再发布, 失败时不会留下半张注册表"""
+    specs = tuple(specs)
+    graph = product_graph(specs)
+    reviewer(specs)
+    index = {spec.stage_id: spec for spec in specs}
     STAGES.clear()
-    seen_orders = set()
-    for spec in sorted(specs, key=lambda item: item.order):
-        if spec.stage_id in STAGES:
-            raise ValueError(f"Duplicate stage_id: {spec.stage_id}")
-        if spec.order in seen_orders or spec.order < 1:
-            raise ValueError(f"Invalid or duplicate stage order: {spec.order}")
-        seen_orders.add(spec.order)
-        STAGES[spec.stage_id] = spec
+    STAGES.update((key, index[key]) for key in graph.order)
 
 
 def clear_stages():
-    """清空阶段注册表, 停用扩展时调用"""
     STAGES.clear()
 
 
 def ordered_stages():
-    """按 order 升序返回已注册的全部 StageSpec
-
-    返回 StageSpec 元组
-    """
-    return tuple(sorted(STAGES.values(), key=lambda item: item.order))
+    """依赖始终排在使用者之前"""
+    return tuple(STAGES.values())
 
 
 def stage_spec(stage_id):
@@ -123,17 +144,6 @@ def stage_spec(stage_id):
     return spec
 
 
-def stage_order(stage_id):
-    """返回阶段顺序号; STAGE_SOURCE 对应 0
-
-    stage_id 阶段标识
-    返回 整数顺序号
-    """
-    if stage_id == STAGE_SOURCE:
-        return 0
-    return stage_spec(stage_id).order
-
-
 def stage_statuses(root, scene):
     """返回一个资产在全部已注册阶段上的 (StageSpec, Status) 列表
 
@@ -142,20 +152,6 @@ def stage_statuses(root, scene):
     返回 [(StageSpec, Status), ...]
     """
     return [(spec, spec.status(root, scene)) for spec in ordered_stages()]
-
-
-def highest_active_order(root, scene):
-    """资产当前已有产物的最高阶段顺序号 (含已过期但产物仍在的阶段)
-
-    root 资产根集合
-    scene 场景
-    返回 整数顺序号, 无任何产物时为 0
-    """
-    highest = 0
-    for spec in ordered_stages():
-        if spec.status(root, scene).state != NONE:
-            highest = spec.order
-    return highest
 
 
 def _values_equal(left, right):
@@ -225,19 +221,16 @@ def rollback_unlocked(context, roots, target_stage):
     """
     roots = list(roots)
     asset.validate(roots)
-    cutoff = stage_order(target_stage)
+    keep = set()
+    if target_stage != STAGE_SOURCE:
+        stage_spec(target_stage)
+        keep = product_graph(ordered_stages()).dependencies([target_stage])
     # 提前记录全部真实源物体 (兼容单源与多物体 PARTS), 彻底拆除资产后用于恢复选择
-    sources = []
-    seen = set()
-    for root in roots:
-        for src in asset.source_objects_of(root):
-            if src.name not in seen:
-                seen.add(src.name)
-                sources.append(src)
+    sources = list(dict.fromkeys(src for root in roots for src in asset.source_objects_of(root)))
     cleared = []
     # 从高阶到低阶严格逆序清理, 避免下游失去前置依赖或残留孤立引用
     for spec in reversed(ordered_stages()):
-        if spec.order <= cutoff:
+        if spec.stage_id in keep:
             continue
         active = any(spec.status(root, context.scene).state != NONE for root in roots)
         # 尚无产物的阶段跳过清理; 回到 STAGE_SOURCE 时即使碎块已被手动删空也要拆掉根集合
@@ -326,92 +319,50 @@ def _saved_recipe(spec, saved, fallback):
     return {key: saved[key] for key in spec.schema.specs if key in saved}
 
 
-def _stage_batches(context, roots, spec, use_panel):
-    """为阶段构造 (目标列表, 参数字典) 执行批次
-
-    shared_run 为真 (如模拟) 时全部资产合并同一批次协同运行;
-    否则按各资产已保存配方分组, 确保多资产各自保持独立材料/绑定配方
-    context Blender 上下文
-    roots 资产根集合列表
-    spec StageSpec
-    use_panel 为真时强制读取当前场景面板
-    返回 [(资产根列表, 配置字典), ...]
-    """
-    panel_cfg = spec.schema.read(scene_settings(context, spec.tool_id))
-    if use_panel:
-        return [(roots, panel_cfg)]
-    if spec.shared_run:
-        saved = asset.recipe_of(roots[0], spec.stage_id)
-        return [(roots, _saved_recipe(spec, saved, panel_cfg))]
-    groups = {}
-    order = []
-    for root in roots:
-        saved = asset.recipe_of(root, spec.stage_id)
-        cfg = _saved_recipe(spec, saved, panel_cfg)
-        key = json.dumps(cfg, sort_keys=True)
-        if key not in groups:
-            groups[key] = ([], cfg)
-            order.append(key)
-        groups[key][0].append(root)
-    return [groups[key] for key in order]
-
-
-def _target_order(roots, scene, up_to):
-    """计算自动更新需要推进到的目标阶段顺序号
-
-    roots 资产根集合列表
-    scene 场景
-    up_to 显式目标阶段标识; 为 None 时推进到资产已有产物或配方的最高自动阶段
-    返回 整数顺序号
-    """
+def _pending(roots, scene, up_to):
+    """每个资产按自己的目标展开依赖, 避免把另一资产的高阶产物当作本次目标"""
     if up_to is not None:
-        return stage_order(up_to)
-    auto_max = max((spec.order for spec in ordered_stages() if spec.auto_update), default=0)
-    goal = 0
+        stage_spec(up_to)
+    graph = product_graph(ordered_stages())
+    goals, dirty = {}, {}
     for root in roots:
-        goal = max(goal, min(highest_active_order(root, scene), auto_max))
-        # 原地重切之后下游产物已被清, 按已保存配方恢复到上次走过的最高自动阶段
-        for stage_id in asset.all_recipes(root):
-            spec = STAGES.get(stage_id)
-            if spec is not None and spec.auto_update:
-                goal = max(goal, spec.order)
-    return goal
-
-
-def _stages_needing_run(roots, scene, goal):
-    """筛选出需要执行的阶段列表: 一旦某个阶段为 NONE 或 OUTDATED, 它及之后到 goal 的阶段都要按序运行
-
-    roots 资产根集合列表
-    scene 场景
-    goal 目标阶段顺序号
-    返回 StageSpec 列表
-    """
-    planned = []
-    dirty = False
-    for spec in ordered_stages():
-        if spec.order > goal:
-            break
-        if not spec.auto_update and spec.order != goal:
-            continue
-        needs = dirty or any(spec.status(root, scene).state != CURRENT for root in roots)
-        if needs:
-            planned.append(spec)
-            dirty = True
-    return planned
+        member = shards.asset_of(root)
+        saved = asset.all_recipes(root)
+        goals[member] = {up_to} if up_to else set()
+        dirty[member] = set()
+        for key in graph.order:
+            node = graph.nodes[key]
+            # 自动更新不能探测历史导出文件或触发磁盘写入
+            if not node.automatic and key != up_to:
+                continue
+            state = stage_spec(key).status(root, scene).state
+            if up_to is None and (key in saved or state != NONE):
+                goals[member].add(key)
+            if state != CURRENT:
+                dirty[member].add(key)
+    return graph.pending(goals, dirty)
 
 
 def pending_stages(roots, scene, *, up_to=None):
-    """查询一组资产在自动更新时实际需要执行的阶段列表 (只读, 可在界面绘制期调用)
+    """只读查询供侧栏显示, 不读取面板参数"""
+    return [stage_spec(key) for key in _pending(roots, scene, up_to)]
 
-    roots 资产根集合序列
-    scene 场景
-    up_to 显式目标阶段标识; 为 None 时推进到资产已有产物或配方的最高自动阶段
-    返回 StageSpec 列表; 为空表示全部阶段均已最新
-    """
-    roots = list(roots)
-    if not roots or not STAGES:
-        return []
-    return _stages_needing_run(roots, scene, _target_order(roots, scene, up_to))
+
+def plan_batches(context, roots, pending, *, use_panel=False):
+    """交互入口将面板和已保存配置转成完整配方, 执行中不再读面板"""
+    by_id = {shards.asset_of(root): root for root in roots}
+
+    def resolve(key, member):
+        spec = stage_spec(key)
+        saved = None if use_panel else asset.recipe_of(by_id[member], key)
+        if saved is None:
+            saved = spec.schema.read(scene_settings(context, spec.tool_id))
+        return spec.normalize(saved)
+
+    try:
+        return product_graph(ordered_stages()).batches(pending, resolve)
+    except ConfigurationConflict as error:
+        raise PipelineError(SHARED_CONFLICT_MESSAGE) from error
 
 
 def _drive_stage_steps(spec, context, targets, config, done, total):
@@ -443,16 +394,26 @@ def _drive_stage_steps(spec, context, targets, config, done, total):
         steps.close()
 
 
-def _run_planned(context, roots, planned, *, use_panel, done_offset, total):
-    """按阶段顺序依次执行 planned 中的阶段, 透传子阶段进度以便随时取消"""
-    executed = []
-    for index, spec in enumerate(planned):
-        done = done_offset + index
-        for batch_roots, config in _stage_batches(context, roots, spec, use_panel):
-            yield from _drive_stage_steps(spec, context, batch_roots, config, done, total)
-        executed.append(spec.stage_id)
-        yield StageProgress(done + 1, total, spec.stage_id)
-    return executed
+def execute_batches(context, roots, batches, *, done_offset=0):
+    """消费冻结的批次, 跨节点只传稳定标识, 重切后重新绑定新集合"""
+    targets = {shards.asset_of(root): root for root in roots}
+    keys = tuple(dict.fromkeys(batch.product for batch in batches))
+    total = done_offset + len(keys)
+    for index, batch in enumerate(batches):
+        spec = stage_spec(batch.product)
+        done = done_offset + keys.index(batch.product)
+        members = [targets[uid] for uid in batch.members]
+        result = yield from _drive_stage_steps(
+            spec, context, members, json.loads(batch.recipe), done, total
+        )
+        if batch.product == STAGE_FRACTURE:
+            replacements = {shards.asset_of(root): root for root in result.source_to_asset.values()}
+            if set(replacements) != set(batch.members):
+                raise PipelineError("Fracture changed the requested asset identities")
+            targets.update(replacements)
+        if index + 1 == len(batches) or batches[index + 1].product != batch.product:
+            yield StageProgress(done + 1, total, batch.product)
+    return keys
 
 
 def update_pipeline_steps(context, roots, *, up_to=None, use_panel=False):
@@ -467,14 +428,12 @@ def update_pipeline_steps(context, roots, *, up_to=None, use_panel=False):
     """
     roots = list(roots)
     asset.validate(roots)
-    goal = _target_order(roots, context.scene, up_to)
-    planned = _stages_needing_run(roots, context.scene, goal)
-    if not planned:
+    pending = _pending(roots, context.scene, up_to)
+    if not pending:
         raise PipelineError(UP_TO_DATE_MESSAGE)
-    executed = yield from _run_planned(
-        context, roots, planned, use_panel=use_panel, done_offset=0, total=len(planned)
-    )
-    return PipelineUpdateResult(len(roots), tuple(executed))
+    batches = plan_batches(context, roots, pending, use_panel=use_panel)
+    executed = yield from execute_batches(context, roots, batches)
+    return PipelineUpdateResult(len(roots), executed)
 
 
 def _fracture_batches(context, meshes, saved_by_source, fracture_spec):
@@ -530,11 +489,9 @@ def rebuild_from_source_steps(context, sources, *, up_to=None):
     if all_shards:
         restore_selection(context, all_shards, all_shards[0])
     # 按各资产恢复后的配方顺次推进后续自动阶段
-    goal = _target_order(roots, context.scene, up_to)
-    planned = [spec for spec in _stages_needing_run(roots, context.scene, goal) if spec.order > 1]
-    total = 1 + len(planned)
-    yield StageProgress(1, total, STAGE_FRACTURE)
-    rest_executed = yield from _run_planned(
-        context, roots, planned, use_panel=False, done_offset=1, total=total
-    )
+    pending = _pending(roots, context.scene, up_to)
+    pending.pop(STAGE_FRACTURE, None)
+    batches = plan_batches(context, roots, pending)
+    yield StageProgress(1, 1 + len(pending), STAGE_FRACTURE)
+    rest_executed = yield from execute_batches(context, roots, batches, done_offset=1)
     return PipelineUpdateResult(len(roots), (STAGE_FRACTURE, *rest_executed))

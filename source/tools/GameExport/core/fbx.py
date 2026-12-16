@@ -410,6 +410,24 @@ def export_files(context, root, values, overwrite):
     return paths
 
 
+WRITE_FAILED_MESSAGE = "FBX export did not produce a valid file: {path}"
+
+
+def _write_checked(path, values, options):
+    """算子可通过 CANCELLED 返回失败, 不能仅靠没有抛异常判断导出成功"""
+    result = bpy.ops.export_scene.fbx(
+        filepath=str(path),
+        use_selection=True,
+        axis_forward=values.axis_forward,
+        axis_up=values.axis_up,
+        apply_scale_options=values.apply_scale,
+        global_scale=values.global_scale,
+        **options,
+    )
+    if "FINISHED" not in result or not path.is_file() or not path.stat().st_size:
+        raise ExportError(WRITE_FAILED_MESSAGE, path=str(path))
+
+
 def _write_take(context, take, meshes, values):
     """写出一个文件: 骨架连同它的蒙皮网格; 期间的改名, 换动作与帧范围在写完后立刻撤回
 
@@ -434,15 +452,7 @@ def _write_take(context, take, meshes, values):
         # 破碎动作的范围可能被裁剪: 关键帧平移 shift 帧, 场景范围随之平移, 文件里的第一帧是第 0 帧
         _shift_action(armature.animation_data.action, take.shift, log)
         _set_frames(context.scene, log, first - take.shift, last - take.shift)
-        bpy.ops.export_scene.fbx(
-            filepath=str(take.path),
-            use_selection=True,
-            axis_forward=values.axis_forward,
-            axis_up=values.axis_up,
-            apply_scale_options=values.apply_scale,
-            global_scale=values.global_scale,
-            **FBX_FIXED,
-        )
+        _write_checked(take.path, values, FBX_FIXED)
     finally:
         log.undo()
 
@@ -525,15 +535,7 @@ def _write_final_pose(context, root, values, path):
             objects.append(copy)
             context.scene.collection.objects.link(copy)
         _select(context, objects, None)
-        bpy.ops.export_scene.fbx(
-            filepath=str(path),
-            use_selection=True,
-            axis_forward=values.axis_forward,
-            axis_up=values.axis_up,
-            apply_scale_options=values.apply_scale,
-            global_scale=values.global_scale,
-            **FBX_STATIC,
-        )
+        _write_checked(path, values, FBX_STATIC)
     finally:
         # 先删物体再删它们的网格; 都是本次新建的临时数据
         bpy.data.batch_remove([*objects, *datas])

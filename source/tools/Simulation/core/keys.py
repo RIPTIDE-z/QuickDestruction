@@ -1,6 +1,6 @@
 """关键帧写入 - 交接关键帧与烘焙关键帧; 一个资产共用一个动作, 每块碎块一个槽位
 
-动作先赋给碎块, 再由 fcurve_ensure_for_datablock 建立曲线, 槽位随之自动建立并分配
+每个碎块先独立分配动画槽, 再由 fcurve_ensure_for_datablock 建立曲线
 交接的时序: 起动帧 T 保持当前位姿且受动画控制, T + 1 帧按速度移动一个模拟步, T + 2 帧交还模拟
 """
 
@@ -31,6 +31,15 @@ def remember_animation(obj, log):
     log.add(lambda: setattr(data, "action", action))
 
 
+def _assign_track(shard, action):
+    """为共享动作中的每块碎块建立独立槽, 不依赖名称自动匹配"""
+    data = shard.animation_data or shard.animation_data_create()
+    # 中分后会重排物体名称, 动画数据仍可能记住上一份动作的槽标识
+    # 自动匹配会让两个碎块写进同一条曲线, 临时交接和最终成果都要显式分配
+    data.action = action
+    data.action_slot = action.slots.new(id_type="OBJECT", name=shard.name)
+
+
 def bind(shard, action, kinematic):
     """把动作赋给碎块并建立曲线
 
@@ -39,8 +48,7 @@ def bind(shard, action, kinematic):
     kinematic 为假时不建受动画控制开关的曲线
     返回 {(路径, 分量): 曲线}
     """
-    data = shard.animation_data or shard.animation_data_create()
-    data.action = action
+    _assign_track(shard, action)
     # 位置三条, 四元数四条, 加上可选的开关曲线
     paths = [("location", axis) for axis in range(3)]
     paths += [("rotation_quaternion", axis) for axis in range(4)]
@@ -157,8 +165,7 @@ def write_track(shard, action, frames, locations, rotations):
     locations 每帧的位置
     rotations 每帧的朝向四元数
     """
-    data = shard.animation_data or shard.animation_data_create()
-    data.action = action
+    _assign_track(shard, action)
     count = len(frames)
     channels = [("location", axis, locations) for axis in range(3)]
     channels += [("rotation_quaternion", axis, rotations) for axis in range(4)]

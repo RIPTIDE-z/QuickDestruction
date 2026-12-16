@@ -38,7 +38,7 @@ from unittest.mock import patch
 
 import bpy
 from bpy_extras import anim_utils
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
@@ -71,6 +71,7 @@ from source.tools.Physics.settings import SCHEMA as PHYSICS_SCHEMA
 from source.tools.Physics.settings import material_edited
 from source.tools.Simulation.api import add_ground, bake, bake_steps
 from source.tools.Simulation.api import reset as reset_simulation
+from source.tools.Simulation.core import blocking
 from source.tools.Simulation.core import ground as sim_ground_module
 from source.tools.Simulation.core import keys as sim_keys
 from source.tools.Simulation.core import session as sim_session
@@ -481,6 +482,26 @@ def push_wall(substeps=10, activation="FROZEN"):
     explosion((-1.3, 0.0, 1.0), 1.0)
     result = bake(bpy.context, [root], {"substeps": substeps})
     return result, tracks(shards, range(1, 41)), 1.0 / 24.0
+
+
+def case_scaled_scan():
+    """用等价世界半径的两种局部几何检查起动采样, 包含镜像与相邻整数格"""
+    print("核对采样步长不受应用缩放与否的影响")
+    samples = []
+    probe = object.__new__(blocking.Walls)
+    for radius, scale in ((1.0, 1.0), (100.0, 0.01), (100.0, -0.01)):
+        geom = blocking.Geometry([], [], [], radius)
+        with patch.object(blocking.Walls, "_blocked", return_value=None) as hit:
+            probe._scan(geom, Matrix.Scale(scale, 4), None, [], 1.5)
+            samples.append([c.args[-1] for c in hit.call_args_list])
+    check(
+        "应用、未应用、镜像缩放的世界采样点一致",
+        samples[0] == samples[1] == samples[2] and len(samples[0]) == 8,
+        str(samples),
+    )
+    with patch.object(blocking.Walls, "_blocked", return_value=None) as hit:
+        probe._refine(None, None, None, [], (1, 2, None))
+        check("相邻格不重复采样", not hit.called)
 
 
 def case_bake_blocked():
@@ -1543,6 +1564,7 @@ CASES = (
     case_bake_handoff,
     case_bake_frozen_anchor,
     case_bake_blocked,
+    case_scaled_scan,
     case_bake_partial_and_multi,
     case_bake_rehandoff,
     case_bake_rehandoff_keeps_momentum,

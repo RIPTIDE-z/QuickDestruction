@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+from ...blender.observations import BODIES
 from ...common.status import physics_status
+from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
 from ...framework.pipeline import STAGE_PHYSICS
 from .api import physics_steps
@@ -18,14 +20,17 @@ from .interaction import (
     QD_PHYSICS_OT_select_pinned,
     QD_PHYSICS_OT_unpin,
 )
-from .settings import SCHEMA
+from .settings import SCHEMA, complete_config
 
 STAGE = StageSpec(
+    probes=(BODIES,),
+    rules=(Rule("invalid_bodies", "eq", 0, "INVALID_BODY"),),
     stage_id=STAGE_PHYSICS,
-    order=2,
+    needs=("fracture",),
     label="Physics",
     tool_id=TOOL_ID,
     schema=SCHEMA,
+    expand=complete_config,
     run_steps=physics_steps,
     clear=_apply.remove,
     status=lambda root, _scene: physics_status(root),

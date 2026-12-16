@@ -31,7 +31,7 @@ def package_parts(path):
 
 
 def imported_modules(path, tree):
-    """文件导入的全部 source 内模块, 相对导入换算成绝对名
+    """文件导入的全部模块, 相对导入换算成绝对名
 
     三种写法都要认出来, 否则分层检查会漏报:
         from source import framework    记录成 source.framework, 不能只记 source
@@ -50,13 +50,13 @@ def imported_modules(path, tree):
                 module = [*base, *(node.module.split(".") if node.module else [])]
             else:
                 module = node.module.split(".") if node.module else []
-            if not module or module[0] != "source":
+            if not module:
                 continue
             found.append(".".join(module))
             # from source import framework 与 from source.tools import Rig: 每个名字都是被导入的子模块
             found.extend(".".join([*module, alias.name]) for alias in node.names)
         elif isinstance(node, ast.Import):
-            found.extend(alias.name for alias in node.names if alias.name.split(".")[0] == "source")
+            found.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.Call):
             # 动态导入只认字符串字面量; 拼接出来的名字无从判断, 留给人工审阅
             found.extend(_dynamic_modules(node))
@@ -80,9 +80,7 @@ def _dynamic_modules(node):
     modules = []
     for arg in node.args:
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-            parts = arg.value.split(".")
-            if parts[0] == "source":
-                modules.append(arg.value)
+            modules.append(arg.value)
     return modules
 
 
@@ -112,7 +110,7 @@ def sources(folder):
 def tool_of(module):
     """模块所属的工具包名, 不在 tools 下时为 None"""
     parts = module.split(".")
-    return parts[2] if len(parts) > 2 and parts[1] == "tools" else None
+    return parts[2] if len(parts) > 2 and parts[:2] == ["source", "tools"] else None
 
 
 def test_tools_do_not_spell_marks():
@@ -146,8 +144,24 @@ def test_tools_do_not_import_each_other():
 
 
 def test_layer_direction():
-    """common 不导入 framework 与 tools, framework 不导入 tools"""
-    forbidden = {"common": ("source.framework", "source.tools"), "framework": ("source.tools",)}
+    """纯领域与应用层不接触宿主, Blender 实现只能由装配点注入"""
+    adapters = (
+        "bpy",
+        "bmesh",
+        "mathutils",
+        "host",
+        "source.tools",
+        "source.blender",
+        "source.framework",
+        "source.common",
+        "source.registration",
+    )
+    forbidden = {
+        "common": ("source.framework", "source.tools"),
+        "framework": ("source.tools",),
+        "domain": (*adapters, "source.application"),
+        "application": adapters,
+    }
     violations = []
     for folder, prefixes in forbidden.items():
         for path, tree in sources(folder):

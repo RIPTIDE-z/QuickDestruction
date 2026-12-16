@@ -17,9 +17,10 @@ import bpy
 from mathutils import Vector
 
 from ....common import asset, impulse, rigidbody, shards
+from ....common.shards import STATIC_EPSILON
 from ....common.transaction import StageTransaction
 from ....framework.pipeline import STAGE_SIMULATION
-from ..constants import PENDING_PREFIX, PENDING_STAGE, RESULT_PREFIX, STAGE, STATIC_EPSILON
+from ..constants import PENDING_PREFIX, PENDING_STAGE, RESULT_PREFIX, STAGE
 from ..settings import SCHEMA
 from . import collider, flight, keys
 from .session import build

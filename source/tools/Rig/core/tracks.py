@@ -70,6 +70,11 @@ def read_track(shard):
         return None
     # 平铺列表里偶数位是帧, 奇数位是值
     frames = [round(value) for value in curves["location", 0][0::2]]
+    # 各通道长度相同也可能错帧, 直接按数组下标拼接会生成错误姿态
+    if not frames or frames != list(range(frames[0], frames[0] + count)):
+        return None
+    if any(curves[key][0::2] != frames for key in wanted):
+        return None
     locations = [
         Vector([curves["location", axis][2 * index + 1] for axis in range(3)])
         for index in range(count)

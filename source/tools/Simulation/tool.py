@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+from ...blender.observations import PLAYBACK
 from ...common.status import simulation_status
+from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
 from ...framework.pipeline import STAGE_SIMULATION
 from .api import bake_steps
@@ -20,8 +22,10 @@ from .interaction import (
 from .settings import SCHEMA
 
 STAGE = StageSpec(
+    probes=(PLAYBACK,),
+    rules=(Rule("motion_matches", "eq", True, "PLAYBACK_MISMATCH"),),
     stage_id=STAGE_SIMULATION,
-    order=3,
+    needs=("physics",),
     label="Simulation",
     tool_id=TOOL_ID,
     schema=SCHEMA,

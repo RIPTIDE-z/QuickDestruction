@@ -4,6 +4,7 @@
 错误级问题会让构建失败而不提交, 警告级只提示
 """
 
+import math
 from dataclasses import dataclass, field
 
 from mathutils import Matrix
@@ -347,7 +348,57 @@ def _visible_frames(record, frames):
     return sorted({*(frame for frame in frames if frame >= show), *extra})
 
 
+INVALID_MAPPING_MESSAGE = "Cannot verify skin: incomplete or invalid vertex mapping"
+
+
+@dataclass(frozen=True)
+class SkinMeasurement:
+    """保留采样帧和有效顶点数, 让调用方能区分真实的零误差和没有样本"""
+
+    maximum: float
+    worst_frame: int
+    frames: tuple[int, ...]
+    vertices_per_frame: int
+    errors_by_frame: dict[int, float]
+
+
 def verify_skin(context, root, frames):
+    result = measure_skin(context, root, frames)
+    return result.maximum, result.worst_frame
+
+
+def _mapping(meshes):
+    # 每个网格的顶点到 (碎块序号, 碎块内原顶点序号) 的对应
+    mapping = []
+    for obj in meshes:
+        vertex_ids = _int_attribute(obj.data, SHARD_ATTRIBUTE, "POINT")
+        local_ids = _int_attribute(obj.data, VERTEX_ATTRIBUTE, "POINT")
+        # 没有来源属性的网格 (原物体网格) 无法对回碎块
+        if vertex_ids is not None and local_ids is not None:
+            mapping.append((obj, vertex_ids, local_ids))
+    return mapping
+
+
+def _validate_mapping(mapping, items, record):
+    # 静止整体不再有逐块对应, 其他碎块的每个顶点必须恰好出现一次
+    merged = set((record.get("merged") or {}).get("shards", ()))
+    seen = {i: bytearray(len(obj.data.vertices)) for i, obj in enumerate(items) if i not in merged}
+    count = 0
+    for _, vertex_ids, local_ids in mapping:
+        for ordinal, local in zip(vertex_ids, local_ids, strict=True):
+            if ordinal == -1:
+                continue
+            flags = seen.get(ordinal)
+            if flags is None or not 0 <= local < len(flags) or flags[local]:
+                raise RigError(INVALID_MAPPING_MESSAGE)
+            flags[local] = 1
+            count += 1
+    if not count or count != sum(map(len, seen.values())):
+        raise RigError(INVALID_MAPPING_MESSAGE)
+    return count
+
+
+def measure_skin(context, root, frames):
     """逐帧核对蒙皮网格与碎块动画
 
     蒙皮网格求值后的顶点与碎块动画给出的世界顶点逐个比较; 对应关系由来源属性给出, 不用最近点
@@ -359,23 +410,20 @@ def verify_skin(context, root, frames):
     """
     items = asset.shards_of(root)
     _armatures, meshes = export_objects(root)
-    frames = _visible_frames(asset.rig_record(root), frames)
+    record = asset.rig_record(root)
+    frames = tuple(_visible_frames(record, frames))
     # 出现帧晚于模拟结束帧时一帧都不剩: 不能静默通过, 否则等于没有核对
     if not frames:
         raise RigError(NO_VISIBLE_FRAME_MESSAGE)
-    # 每个网格的顶点到 (碎块序号, 碎块内原顶点序号) 的对应
-    mapping = []
-    for obj in meshes:
-        vertex_ids = _int_attribute(obj.data, SHARD_ATTRIBUTE, "POINT")
-        local_ids = _int_attribute(obj.data, VERTEX_ATTRIBUTE, "POINT")
-        # 没有来源属性的网格 (原物体网格) 无法对回碎块
-        if vertex_ids is not None and local_ids is not None:
-            mapping.append((obj, vertex_ids, local_ids))
+    mapping = _mapping(meshes)
+    count = _validate_mapping(mapping, items, record)
     scene = context.scene
     original = scene.frame_current
-    worst, worst_frame = 0.0, frames[0] if frames else 0
+    worst, worst_frame = 0.0, frames[0]
+    errors = {}
     try:
         for frame in frames:
+            frame_max = 0.0
             scene.frame_set(frame)
             depsgraph = context.evaluated_depsgraph_get()
             for obj, vertex_ids, local_ids in mapping:
@@ -383,6 +431,8 @@ def verify_skin(context, root, frames):
                 evaluated = obj.evaluated_get(depsgraph)
                 mesh = evaluated.to_mesh()
                 try:
+                    if len(mesh.vertices) != len(vertex_ids):
+                        raise RigError(INVALID_MAPPING_MESSAGE)
                     for index, (ordinal, local) in enumerate(
                         zip(vertex_ids, local_ids, strict=True)
                     ):
@@ -391,15 +441,19 @@ def verify_skin(context, root, frames):
                             continue
                         shard = items[ordinal]
                         expected = shard.matrix_world @ shard.data.vertices[local].co
-                        error = (mesh.vertices[index].co - expected).length
+                        error = (evaluated.matrix_world @ mesh.vertices[index].co - expected).length
+                        if not math.isfinite(error):
+                            raise RigError(INVALID_MAPPING_MESSAGE)
+                        frame_max = max(frame_max, error)
                         if error > worst:
                             worst, worst_frame = error, frame
                 finally:
                     evaluated.to_mesh_clear()
+            errors[frame] = frame_max
     finally:
         # 无论成败都回到原来的帧, 核对不应改变用户的时间轴位置
         scene.frame_set(original)
-    return worst, worst_frame
+    return SkinMeasurement(worst, worst_frame, frames, count, errors)
 
 
 def skin_tolerance(record):

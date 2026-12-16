@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickDestruction · 动画检查</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1217;color:#ecf1fa;font:14px system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1600px;margin:auto;padding:18px 3vw}
+header,footer,.controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:19px;font-weight:650}
+header span{color:#a1afc2}
+output{font:600 18px monospace;color:#6ee2cb;margin-left:auto}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:12px;margin:18px 0}
+figure{margin:0;position:relative;border-radius:8px;overflow:hidden;border:1px solid #323d4b;background:radial-gradient(#353f50,#1b222e)}
+figcaption{position:absolute;left:12px;top:12px;background:#10151dd9;border-radius:5px;padding:5px 10px;color:#c5d6e9}
+img{display:block;width:100%;height:min(64vh,46vw);object-fit:contain;cursor:zoom-in}
+figure:fullscreen img{height:100vh;cursor:zoom-out}
+footer{position:sticky;bottom:0;background:#10141bf5;border-top:1px solid #374250;padding:14px 0 18px}
+input{accent-color:#6ee2cb;flex:1;min-width:145px;cursor:pointer}
+button,select{font:inherit;color:inherit;border:1px solid #3b4657;border-radius:6px;background:#202935;padding:7px 12px;cursor:pointer}
+button:hover,select:hover{border-color:#6ee2cb}
+#play{background:#6ee2cb;color:#102a29;font-weight:600;min-width:72px}
+small{color:#94a3ba;font-size:12px}
+#error{color:#ffa898}
+@media(min-width:900px){#grid[data-count="4"]{grid-template-columns:1fr 1fr}#grid[data-count="4"] img{height:37vh}}
+@media(max-width:650px){img{height:61vw}}
+</style>
+<main>
+<header><h1>QuickDestruction · 动画检查</h1><span id="meta"></span><output id="counter"></output></header>
+<div id="grid"></div>
+<div id="stats" style="font-variant-numeric:tabular-nums;color:#aec1d7;margin:10px 0"></div>
+<footer>
+<div class="controls"><button id="prev" aria-label="上一帧">◀</button><button id="play">播放</button><button id="next" aria-label="下一帧">▶</button></div>
+<input id="seek" type="range" step="1" aria-label="帧号">
+<select id="speed" aria-label="回放速度"><option value=".25">0.25×</option><option value=".5" selected>0.5×</option><option value="1">1×</option><option value="2">2×</option></select>
+<small>← → 逐帧 · 空格播放 · 点击放大</small>
+<span id="error" role="alert"></span>
+</footer>
+</main>
+<script>
+const data=/*TIMELINE*/;
+const $=s=>document.getElementById(s);
+const labels={front:"正面",back:"背面",left:"左侧",right:"右侧",top:"顶视",bottom:"仰视",iso:"等距",rear_iso:"背面等距"};
+const panels=data.views.map(view=>{
+  const panel=document.createElement('figure'), label=document.createElement('figcaption');
+  label.textContent=labels[view];
+  panel.append(label);
+  panel.onclick=()=>document.fullscreenElement?document.exitFullscreen():panel.requestFullscreen();
+  $('grid').append(panel); return panel;
+});
+$('grid').dataset.count=panels.length;
+$('meta').textContent=[data.subject==='rig'?'绑定网格':'破碎块',data.frames+' 帧',data.fps.toFixed(2)+' FPS',panels.length+' 视角'].join('  /  ');
+$('seek').min=data.start;$('seek').max=data.end;
+let frame=data.start, version=0, playing=false, timer;
+function pause(){playing=false;clearTimeout(timer);$('play').textContent='播放'}
+async function show(n){
+  const token=++version, started=performance.now();
+  clearTimeout(timer);
+  frame=Math.min(data.end,Math.max(data.start,n)); $('seek').value=frame;
+  const images=data.views.map(view=>{
+    const img=new Image();img.alt=labels[view]+' · '+frame;
+    img.src=view+'_'+String(frame).padStart(6,'0')+'.png';return img;
+  });
+  try{
+    await Promise.all(images.map(i=>i.decode()));
+    if(token!==version)return;
+    images.forEach((img,i)=>{const old=panels[i].querySelector('img');old?old.replaceWith(img):panels[i].append(img)});
+    $('counter').textContent='帧 '+frame+' / '+data.end;
+    const [moved,total,distance,error]=data.metrics[frame];
+    $('stats').textContent='偏离静止姿态 '+moved+' / '+total+' 块　最大位移 '+distance.toFixed(4)+' BU'
+     +(error===null?'':'　蒙皮最大误差 '+error.toExponential(2)+' BU');
+    $('error').textContent='';
+    if(playing)timer=setTimeout(()=>show(frame===data.end?data.start:frame+1),
+      Math.max(0,1000/(data.fps*Number($('speed').value))-(performance.now()-started)));
+  }catch{
+    if(token!==version)return;
+    pause();$('error').textContent='第 '+frame+' 帧读取失败，请检查同目录 PNG';
+  }
+}
+function step(delta){pause();show(frame+delta)}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+$('seek').oninput=e=>{pause();show(Number(e.target.value))};
+$('play').onclick=()=>{
+  if(playing){pause();return}
+  playing=true;$('play').textContent='暂停';show(frame===data.end?data.start:frame);
+};
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='SELECT'||!['ArrowLeft','ArrowRight',' '].includes(e.key))return;
+  e.preventDefault();if(e.key===' '){$('play').click();return}
+  step(e.key==='ArrowLeft'?-1:1);
+});
+show(frame);
+</script>
+</html>

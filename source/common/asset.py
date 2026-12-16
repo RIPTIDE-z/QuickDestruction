@@ -53,7 +53,23 @@ RIG_STAGE = "rig"
 # 弹体子物体上记下的原位置, 飞行动画写入前保存, 复位时放回
 FLIGHT_REST_MARK = "_qd_flight_rest"
 # 当前的清单格式版本
-FORMAT = 2
+FORMAT = 3
+REVISION_MARK = "_qd_revision"
+PARENT_REVISION_MARK = "_qd_parent_revision"
+
+
+def set_revision(root, revision_id, parent=None):
+    """作品版本与资产身份分开, 派生副本保留对上次交付的引用"""
+    root[REVISION_MARK] = revision_id
+    if parent:
+        root[PARENT_REVISION_MARK] = parent
+    else:
+        root.pop(PARENT_REVISION_MARK, None)
+
+
+def revision(root):
+    return root.get(REVISION_MARK)
+
 
 # 没有选中任何资产时的消息
 NO_ASSET_MESSAGE = "Select shards of a fractured asset"
@@ -118,6 +134,7 @@ def create_asset(root, source, gap, hollow=False, *, asset_id=None, source_state
     identifier = uuid.uuid4().hex if asset_id is None else asset_id
     root[shards.ASSET_MARK] = identifier
     root[FORMAT_MARK] = FORMAT
+    set_revision(root, uuid.uuid4().hex)
     # ID 指针引用源物体: 改名后仍然有效; 同时记下名字用于显示
     root[SOURCE_REF_MARK] = source
     root[shards.SOURCE_MARK] = source.name
@@ -407,6 +424,7 @@ def make_unique(root):
         if shards.asset_of(obj) == old_id:
             obj[shards.ASSET_MARK] = new_id
     root[shards.ASSET_MARK] = new_id
+    set_revision(root, uuid.uuid4().hex, revision(root))
     # 复制品不继承原资产的各阶段成果, 也不继承下游阶段配方以外的运行态指针
     for key in (
         PHYSICS_MARK,
@@ -808,6 +826,8 @@ def destroy_asset(context, root, *, keep_recipes=True):
         for key in (
             shards.ASSET_MARK,
             FORMAT_MARK,
+            REVISION_MARK,
+            PARENT_REVISION_MARK,
             SOURCE_REF_MARK,
             SOURCE_STATE_MARK,
             RECIPES_MARK,

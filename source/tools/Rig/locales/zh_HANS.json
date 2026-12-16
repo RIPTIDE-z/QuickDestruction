@@ -1,6 +1,8 @@
 {
   "locale": "zh_HANS",
   "interface": {
+    "Incomplete simulation track for \"{name}\": {detail}. Bake again": "资产“{name}”的模拟轨迹不完整，{detail}。请重新烘焙",
+    "Cannot verify skin: incomplete or invalid vertex mapping": "无法核对蒙皮：顶点映射缺失或无效",
     "Asset \"{name}\" has no current simulation; bake it first": "资产“{name}”没有有效的模拟，请先烘焙",
     "Bone \"{name}\" has a name that is too long or not ASCII": "骨骼“{name}”的名字过长或含有非 ASCII 字符",
     "Bones per Mesh": "每段网格骨骼数",

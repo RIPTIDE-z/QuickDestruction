@@ -12,6 +12,10 @@ QuickDestruction 是用于 Blender 5.2 及以上版本的模型破碎与破坏�
 - [x] Rig／绑定构建：把烘焙好的动画转成骨架与蒙皮网格，自动逐帧校验，支持原物体切换、合并锚定碎块和独立清除绑定。
 - [x] GameExport／游戏导出：把绑定导出为 FBX，内置虚幻引擎与 Unity 轴向预设（尚未在引擎内逐项验证）。
 
+## Agent 与人工工作流
+
+从磁盘上的普通网格创建新作品，或用本地 CLI、MCP 检查、重算、比较和验收独立副本，见[Agent 工作流](doc/使用说明/Agent工作流.md)。原有 N 面板继续提供完整手工编辑，管线面板新增“检查几何”。格式 3 不迁移旧资产，请保留旧文件并使用原始模型重建。
+
 ## 安装
 
 在项目根目录运行以下命令，把路径替换为本机 Blender 可执行文件：
@@ -25,6 +29,15 @@ QuickDestruction 是用于 Blender 5.2 及以上版本的模型破碎与破坏�
 加 `-package` 参数只打包不安装，ZIP 输出到项目根目录：`.\install.bat 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' -package`。安装后重启 Blender 生效。
 
 ## 基本用法
+
+需部署后台客户端时，另运行以下命令。从同一扩展 ZIP 生成独立分发包，解压后在包含 host、source 的目录下用 Python 3.13 运行。无需把宿主复制进 Blender 插件目录。
+
+```powershell
+.\install.bat 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' -package /nopause
+uv run python scripts/build_agent.py .\quick_destruction-1.0.0.zip
+```
+
+### N 面板
 
 1. 在物体模式下选中网格，按 N 打开侧栏，切到 QuickDestruction 标签页。
 2. 网格破碎：选定破碎方式，点击生成按钮。

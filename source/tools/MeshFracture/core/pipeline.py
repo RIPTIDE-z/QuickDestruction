@@ -1,5 +1,6 @@
 """流程编排 - 逐源首次切割与递归细分, 放进不切的部件, 统一命名和断面收尾, 失败时回收本次新建数据"""
 
+import random
 from time import perf_counter
 
 from ....common.transaction import ObjectLedger, run_all
@@ -241,7 +242,7 @@ def run(context, sources, settings, rng):
     rng 局部随机流
     返回 (碎块, 源到碎块的映射, 源到资产根集合的映射, 耗时, 互相重叠的碎块对)
     """
-    # 固定多源处理顺序, 选择顺序不会改变随机流的分配
+    # 固定多源处理顺序, 保证集合生成和命名顺序一致
     sources = sorted((obj for obj in sources if obj.type == "MESH"), key=lambda obj: obj.name_full)
     _check_sources(context, sources, settings)
     # 只记录并回收本次显式创建的数据
@@ -258,8 +259,10 @@ def run(context, sources, settings, rng):
         source_to_asset = {}
         overlaps = []
         for index, obj in enumerate(sources):
+            # 默认按源重建独立随机流, 其他物体加入或移出批次不应改变这一件的形状
+            local_rng = random.Random(settings.random_seed) if rng is None else rng
             created, root, found = main_object(
-                context, collection, obj, settings, rng, state, len(cells)
+                context, collection, obj, settings, local_rng, state, len(cells)
             )
             # 一个源没有产出任何碎块说明参数或网格有问题, 整次生成失败并回滚
             if not created:

@@ -1,6 +1,8 @@
 {
   "locale": "zh_HANS",
   "interface": {
+    "Fracture changed the requested asset identities": "重新破碎后资产标识与计划不一致，已停止后续操作",
+    "Shared simulation settings differ. Bake the selected assets together with one configuration": "共同模拟的设置不一致，请用统一配置一起烘焙所选资产",
     "QuickDestruction": "快速破坏",
     "Presets": "预设",
     "Preset": "预设",

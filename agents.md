@@ -2,6 +2,12 @@
     - 开发环境使用 uv 管理，主要为 Blender 5.2 + Python 3.13
 
 - source/ 为插件主体代码
+    - domain/ 和 application/ 禁止导入 bpy、mathutils 或具体工具，纯 Python 下可独立测试
+    - 新增产物声明直接依赖、采集器与验收规则。成功必须来自实际测量，覆盖不足不能当成测量通过
+    - Blender 临时求值网格即时释放，后台任务不得依赖选区、面板或隐式 3D 游标
+- host/ 为独立本地 CLI 与 MCP 宿主，使用标准库和纯领域定义，不在 Blender 里启动网络或后台线程
+    - 不向工具开放任意脚本、任意路径、任意算子或源文件覆盖权限
+    - 新增写操作应有过期检查、受限影响范围、取消路径和独立的副本重开或文件回读验证
 - doc/ 为插件说明文档
 - analysis/ 为本地分析文档，对架构与代码的临时分析只允许写在这个文件夹
 - scripts/ 为开发辅助脚本，例如 install.bat 调用的安装验证脚本，不会打包进插件
@@ -48,6 +54,7 @@
     - 在根目录运行 `install.bat <path_to_blender> /nopause`，它用这个 Blender 完成打包、安装、启用和安装验证
     - 以输出的 `INSTALL SUCCEEDED` 和退出码 0 为准。失败时输出 `INSTALL FAILED` 以及具体的 `[FAIL]` 项
     - 只需要扩展包而不安装时，按 `<path_to_blender> -c extension build --source-dir=./source` 打包
+    - 宿主分发包从同版扩展 ZIP 生成，使用 `uv run python scripts/build_agent.py <扩展ZIP>`。在仓库之外的独立目录检查解压包，不能从开发仓库补导入
 
 - 重要代码必须有简洁的中文注释：
   - 句末不加句号，不写行尾注释，写在代码上一行

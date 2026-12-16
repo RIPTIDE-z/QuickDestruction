@@ -1,10 +1,12 @@
 """阶段入口 - 游戏导出 (Stage 5): 将绑定导出为 FBX 并记录导出配方"""
 
+from pathlib import Path
 from typing import NamedTuple
 
 from ...common import asset, busy
 from ...common.names import first_non_ascii
 from ...common.status import CURRENT, rig_status
+from ...domain.evidence import Fact
 from ...framework.pipeline import STAGE_EXPORT
 from .core import fbx
 from .errors import ExportError
@@ -71,16 +73,33 @@ def _export_one(context, root, values, overwrite):
     return paths
 
 
+def observe_export(scope):
+    """本地文件检查只用于已授权的导出目录, 引擎兼容性需单独回读"""
+    record = asset.export_record(scope.root) or {}
+    paths = [Path(p) for p in record.get("files", ())]
+    sizes = {p.name: p.stat().st_size if p.is_file() else 0 for p in paths}
+    n = len(paths)
+    return {
+        "export_complete": Fact(bool(n and len(sizes) == n and all(sizes.values())), n, n, "bool")
+    }, sizes
+
+
 def export_fbx(context, root, config, overwrite=False):
     """导出资产的绑定; 没有构建或绑定已过期时拒绝导出"""
     busy.ensure_idle()
     return _export_one(context, root, _values(config), overwrite)
 
 
-def export_steps(context, roots, config, *, overwrite=True):
+def export_steps(context, roots, config, *, overwrite=False):
     """导出阶段生成器: 供管线显式调度使用, 调用方持有运行锁"""
     roots = list(roots)
     values = _values(config)
+    # 必须在第一份文件落盘之前排除整个批次的冲突
+    paths = fbx.all_targets(roots, values)
+    if not overwrite:
+        for path in paths:
+            if path.exists():
+                raise ExportError(fbx.EXISTS_MESSAGE, path=str(path))
     total = len(roots)
     written = []
     for index, root in enumerate(roots):

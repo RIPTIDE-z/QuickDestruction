@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..common.schema import Schema
+from ..domain.evidence import Probe, Rule
 from .constants import CONTEXT
 
 
@@ -49,8 +50,8 @@ class StageSpec:
 
     # 阶段唯一标识: "fracture" | "physics" | "simulation" | "rig" | "export"
     stage_id: str
-    # 阶段顺序号, 从 1 开始单调递增, 决定前置依赖与回退逆序
-    order: int
+    # 声明直接依赖, 界面排列不决定计算顺序
+    needs: tuple[str, ...]
     # 阶段显示名称 (英文原键, 按框架上下文翻译)
     label: str
     # 所属工具标识, 用来读写场景参数组与翻译上下文
@@ -67,6 +68,15 @@ class StageSpec:
     auto_update: bool = True
     # 为真时多资产必须合并到同一批次协同运行 (如刚体模拟), 否则按各自配方分组运行
     shared_run: bool = False
+    # 领域预设先展开, 再统一做类型和范围校验
+    expand: Callable = dict
+    # 插件自己声明观测与判据, 装配层按依赖合并, 不让 Agent 客户端猜测检查项
+    probes: tuple[Probe, ...] = ()
+    rules: tuple[Rule, ...] = ()
+
+    def normalize(self, config):
+        """生成与面板无关、可以冻结到计划的完整配方"""
+        return self.schema.read(self.schema.resolve(self.expand(config)))
 
 
 @dataclass(frozen=True)

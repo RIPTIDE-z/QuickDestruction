@@ -4,13 +4,7 @@
 
 ## 一、遗留缺陷与已知行为
 
-### 1. 起动受阻判定的采样步长未乘物体缩放
-
-- 位置：`source/tools/Simulation/core/blocking.py` 的 `Walls._scan`（`wanted = ceil(reach / max(geometry.radius * STEP_RATIO, 1e-6))`）。
-- 问题：`geometry.radius` 是局部坐标下的半径，没有乘以 `max(matrix.to_scale())`。当物体缩放远小于 1 时，粗采样步长比设计更粗，快速起动的碎块可能跨过薄墙。
-- 补充：`MAX_STEPS = 16`、`GRID = 64` 时粗段宽为 4 格，经 `REFINE = 3` 次整数二分（`4 -> 2 -> 1 -> 0`）后，第 3 次二分与前一次落在同一整数格，实际分辨率为 1 格，与 `MAX_STEPS = 8` 相同。
-
-### 2. 重烘焙后的动作名会带 `.001` 后缀
+### 1. 重烘焙后的动作名会带 `.001` 后缀
 
 - 位置：`source/tools/Simulation/core/bake.py` 的 `_write_results`、`_schedule_retirements` 与 `source/tools/Simulation/core/flight.py`。
 - 现象：两阶段提交要求先建立新动作，提交之后再由 `StageTransaction` 的 `retire` 队列删除旧动作，重名时 Blender 会为新动作加上 `.001` 后缀。
@@ -22,6 +16,17 @@
 
 | 问题 | 根因 | 修复方式与源码位置 |
 | --- | --- | --- |
+| 请求方断线后，新作业一直提示忙 | 只有按旧编号查询才会核对监督进程，未收到受理响应的客户端可能从未发出这次查询 | `host/service.py` 在新提交前核对当前占用。先检查启动宽限期、独占锁，再复读索引核对记录，持锁的活进程始终保留。专项检查覆盖失联回收、存活拒绝及同键重发 |
+| 不同构建的同名配方可能误用旧结果 | 只看 Blender 版本字符串无法发现同版本代码或 Blender 构建发生变化 | `source/blender/jobs.py` 结合 Blender 构建哈希、扩展清单与 Python 源码内容冻结 build_id。重开、更新和导出遇到不一致会拒绝，不自动丢弃旧版的编辑记录 |
+| 同一源单独切割和加入批次后形状不同 | 排序只固定物体处理顺序，先处理的其他物体仍会消耗共享的随机流 | `MeshFracture/core/pipeline.py` 默认逐源创建随机流。单源与增加一个排序更早的网格两种方式，实测 12 块几何摘要逐块一致。显式注入 rng 时仍由调用者决定随机流的范围 |
+| 碎块中分重编号后重烘焙报 Array length mismatch | Blender 会记住原动作的槽标识。两块碎块被自动选中同一个槽，第二块批量写入时曲线上已经有 9 帧，新增后变成 18 帧 | `Simulation/core/keys.py:_assign_track` 对交接动作和成果动作显式创建独立槽。复用原失败请求检查 13 块对应 13 个槽，每条通道均为 9 帧 |
+| 编辑时固定标记消失 | 回退到破碎阶段会调用物理清理，而清理会清空手动固定状态 | `MeshFracture/api.py:_prepare_edit` 保存、恢复手工固定集合，确保后编辑能按父块标记继承 |
+| 缩小后起动受阻采样变稀 | 世界位移和局部半径混用，负缩放也可能使半径符号错误 | `Simulation/core/blocking.py` 的扫掠与采样统一使用最大绝对缩放，整数格相邻就终止二分。仍有粗采样上限，不保证连续碰撞检测 |
+| 多资产更新使用第一个配置 | 旧共享批次只读取了首个资产的配方 | `domain/graph.py` 先冻结每个成员的配方，再检查共同批次一致性。先分组，后写入 |
+| 原地换根后仍持旧集合 | 同一资产 ID 可绑定到新的数据块 | `framework/pipeline.py` 在破碎生成器返回时重新按稳定 ID 绑定并检查成员集合 |
+| 零蒙皮样本可能得到零误差 | 缺失来源映射的网格被跳过 | `Rig/core/check.py` 逐个验证应有顶点覆盖、范围和重复，按世界坐标实测，失败不能报告零误差 |
+| 检查图写出成功但全是灰色 | 设置视口颜色不改变 Cycles 的着色节点 | `blender/preview.py` 写入 Principled BSDF 的 Base Color，检查实际 PNG 内容，不能只判文件存在 |
+| 监督进程失联或发布后响应丢失 | 磁盘改名与索引提交之间可能中断 | `host/runtime.py` 与 `host/storage.py` 使用独占锁和发布意图核对，按实际文件摘要恢复，禁止自动重复计算 |
 | 弹道求交在源物体不在原点时错位 | `BVHTree.FromObject` 返回局部坐标，而路径点是世界坐标，失败回退分支又用世界坐标 | 两个分支统一改用 `geometry.world_tree(mesh, world)` 构建世界坐标树（`source/common/planning.py` `_source_tree`） |
 | 关闭锐边与断面顶点组后缺少 `qd_interior` 面属性 | `finishes_interior` 曾依赖两项开关的“或”，关闭后跳过断面收尾 | `finishes_interior` 改为直接跟随 `bakes_booleans`，烘焙布尔结果时总是写入 `qd_interior`（`source/tools/MeshFracture/settings.py`、`core/interior.py`） |
 | 移除物理后重新应用导致修订号回退为 1 | `rev` 曾基于可被清空的 `_qd_physics` 记录递增，重应用后与旧模拟记录撞号 | 在根集合增加只增不减的 `_qd_physics_rev` 计数器，移除物理时不清空（`source/common/asset.py` `next_physics_rev`） |

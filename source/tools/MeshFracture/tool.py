@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+from ...blender.observations import GEOMETRY
 from ...common.status import fracture_status
+from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
 from ...framework.pipeline import STAGE_FRACTURE
 from .api import clear_fracture, fracture_steps
@@ -24,8 +26,13 @@ from .interaction import (
 from .settings import SCHEMA
 
 STAGE = StageSpec(
+    probes=(GEOMETRY,),
+    rules=(
+        Rule("valid_fragments", "gte", 2, "TOO_FEW_FRAGMENTS"),
+        Rule("invalid_fragments", "eq", 0, "INVALID_FRAGMENT"),
+    ),
     stage_id=STAGE_FRACTURE,
-    order=1,
+    needs=(),
     label="Fracture",
     tool_id=TOOL_ID,
     schema=SCHEMA,

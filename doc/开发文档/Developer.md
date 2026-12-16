@@ -47,6 +47,8 @@ def bone_name(number):
 
 ## 测试
 
+完整测试会从普通 Python 启动 `tests/blender/verify_agent.py`。它通过标准输入输出连接本地宿主，真实 Blender 进程负责造场景、计算、渲染、导出和回读，不需要打开用户文件。单独运行可用 `uv run python tests/blender/verify_agent.py $blender`。
+
 在仓库根目录运行总入口脚本，依次执行单元测试和全部 Blender 集成与界面测试（任一项失败退出码为 1）：
 
 ```powershell

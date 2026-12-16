@@ -114,6 +114,11 @@ def _pose(matrix, event, fraction, dt):
     return Matrix.LocRotScale(moved, turned(rotation, event.spin, dt * fraction), scale)
 
 
+def _world_scale(matrix):
+    """半径与扫过距离按绝对缩放换算, 镜像变换也不会产生负半径"""
+    return max(map(abs, matrix.to_scale()))
+
+
 def _reach(geometry, scale, event, dt):
     """一次起动让碎块表面最多移动的距离: 平移加上最远点的转弧
 
@@ -154,7 +159,7 @@ def _swept(matrix, geometry, event, dt):
     """
     center = matrix.translation
     shift = Vector(event.velocity) * dt
-    radius = geometry.radius * max(matrix.to_scale())
+    radius = geometry.radius * _world_scale(matrix)
     margin = radius * (1.0 + Vector(event.spin).length * dt)
     end = center + shift
     low = Vector(tuple(min(center[axis], end[axis]) - margin for axis in range(3)))
@@ -371,13 +376,13 @@ class Walls:
         # 有起动时, 墙在起动后会移动: 包围盒要覆盖从静止位置到起动终点的整段
         if event is not None:
             shift = Vector(event.velocity) * dt
-            arc = geometry.radius * max(matrix.to_scale()) * Vector(event.spin).length * dt
+            arc = geometry.radius * _world_scale(matrix) * Vector(event.spin).length * dt
             margin = Vector((arc, arc, arc))
             low, high = (
                 Vector(min(a, b) for a, b in zip(low, low + shift, strict=True)) - margin,
                 Vector(max(a, b) for a, b in zip(high, high + shift, strict=True)) + margin,
             )
-        radius = geometry.radius * max(matrix.to_scale())
+        radius = geometry.radius * _world_scale(matrix)
         return Wall(owner, geometry, matrix, event, (low, high), final=event, radius=radius)
 
     def _tree(self, wall, frame, grid):
@@ -476,7 +481,7 @@ class Walls:
         pose = _pose(matrix, event, grid / GRID, self.dt)
         world = [pose @ (point * SHRINK) for point in geometry.points]
         tree = BVHTree.FromPolygons(world, geometry.polygons)
-        reach = geometry.radius * max(matrix.to_scale())
+        reach = geometry.radius * _world_scale(matrix)
         contacts = []
         for wall in walls:
             entry = self._tree(wall, event.frame, grid)
@@ -503,7 +508,9 @@ class Walls:
         reach 这次起动表面最多移动的距离
         返回 (前一个不相交的格数, 相交的格数, 接触); 一路畅通为 None
         """
-        wanted = ceil(reach / max(geometry.radius * STEP_RATIO, 1e-6))
+        # reach 已经是世界距离, 半径也必须转到同一空间, 否则未应用小缩放时会漏过薄墙
+        radius = geometry.radius * _world_scale(matrix)
+        wanted = ceil(reach / max(radius * STEP_RATIO, 1e-6))
         # 粗采样段数取不小于所需的 2 的幂, 格数才是整数, 二分后仍落在网格上
         steps = min(MAX_STEPS, 1 << max(0, wanted - 1).bit_length())
         size = GRID // steps
@@ -528,6 +535,9 @@ class Walls:
         """
         free, stuck, contact = found
         for _ in range(REFINE):
+            # 整数网格已经相邻, 再做二分只会重复检查原点
+            if stuck - free <= 1:
+                break
             middle = (free + stuck) // 2
             result = self._blocked(geometry, matrix, walls, event, middle)
             # 中点畅通: 通行范围推进到中点; 仍相交: 相交位置前移并更新接触
@@ -552,7 +562,7 @@ class Walls:
         # 本来就没有自转, 受阻不可能由自转引起
         if not any(current.spin):
             return None, current, found
-        scale = max(matrix.to_scale())
+        scale = _world_scale(matrix)
         spinless = replace(current, spin=(0.0, 0.0, 0.0))
         probe = self._scan(
             geometry, matrix, spinless, near, _reach(geometry, scale, spinless, self.dt)
@@ -573,7 +583,7 @@ class Walls:
         返回 调整后的事件
         """
         geometry = self._geometry_of(participant.shard)
-        scale = max(matrix.to_scale())
+        scale = _world_scale(matrix)
         current = event
         # 每一轮去掉一面墙的法向分量; 墙角需要多轮, 轮数用完仍被挡住就按通行比例缩减
         for turn in range(SLIDE_ROUNDS + 1):

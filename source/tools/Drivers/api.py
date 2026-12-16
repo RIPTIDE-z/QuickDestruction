@@ -185,7 +185,7 @@ def plan_timing(context):
     return impulse.Timing(frame_start=start, dt=rigidbody.frame_seconds(scene, scale))
 
 
-def compile_assets(context, roots, refresh=True):
+def compile_assets(context, roots, refresh=True, *, timing=None):
     """用场景里启用的驱动编译各资产的计划; 资产还没有应用物理时报错
 
     context Blender 上下文
@@ -201,7 +201,8 @@ def compile_assets(context, roots, refresh=True):
         context.view_layer.update()
     snapshots = [drivers.snapshot(obj) for obj in drivers.driver_objects(context.scene)]
     depsgraph = context.evaluated_depsgraph_get()
-    timing = plan_timing(context)
+    if timing is None:
+        timing = plan_timing(context)
     return [planning.compile_asset(root, snapshots, timing, depsgraph) for root in roots]
 
 
