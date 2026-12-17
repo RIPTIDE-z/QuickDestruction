@@ -33,7 +33,7 @@ STAGE = StageSpec(
     expand=complete_config,
     run_steps=physics_steps,
     clear=_apply.remove,
-    status=lambda root, _scene: physics_status(root),
+    status=physics_status,
 )
 
 TOOL = ToolSpec(

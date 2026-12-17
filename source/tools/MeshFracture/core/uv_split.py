@@ -39,10 +39,6 @@ PAIR_AREA_RATIO = 0.5
 # 两层必须背对背: 从对面最近点指向本面的方向与本面法线的夹角余弦下限, 与对面法线的夹角余弦上限的相反数
 # 外层法线朝外, 内层法线朝内腔, 两层的面各自背向对方; 同向叠放的衬里与法线翻错的内层不会被配对
 PAIR_FACING = 0.5
-# 两条边界环的平均距离按这一比例放宽后仍是同一对岛里最小的, 才认为它们对应
-# TODO 这个判据还没有实现: _bridge 目前把所有环对按距离排序后贪心配对, 距离多远都会桥接
-LOOP_MATCH_SLACK = 1.0
-
 # 没有 UV 的网格
 NO_UV_MESSAGE = 'Mesh "{name}" has no UV map'
 # 指定的 UV 不存在
@@ -426,12 +422,17 @@ def _bridge(bm, island_layer, pairs):
             for index_a, a in enumerate(by_island.get(first, []))
             for index_b, b in enumerate(by_island.get(second, []))
         )
-        used_a, used_b = set(), set()
-        for _distance, index_a, index_b in candidates:
-            if index_a in used_a or index_b in used_b:
+        # 仅桥接互为唯一最近邻的环, 不把剩余的孔强行连到远处外轮廓
+        best_a, best_b = {}, {}
+        for distance, a, b in candidates:
+            best_a.setdefault(a, []).append(distance)
+            best_b.setdefault(b, []).append(distance)
+        for distance, index_a, index_b in candidates:
+            if not all(
+                values[0] == distance and (len(values) == 1 or values[1] > distance)
+                for values in (best_a[index_a], best_b[index_b])
+            ):
                 continue
-            used_a.add(index_a)
-            used_b.add(index_b)
             loop_a, loop_b = by_island[first][index_a], by_island[second][index_b]
             try:
                 made = bmesh.ops.bridge_loops(bm, edges=loop_a + loop_b)["faces"]

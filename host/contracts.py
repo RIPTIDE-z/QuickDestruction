@@ -1,10 +1,21 @@
 """面向任务的输入契约, 由同一声明生成 MCP 目录和服务端校验"""
 
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from source.domain.intent import PARAMETERS, TARGETS, VIEWS, choice, integer
+from source.domain.intent import (
+    EXTRA,
+    PARAMETERS,
+    ROLE_FIELDS,
+    TARGETS,
+    VIEWS,
+    choice,
+    force_fields,
+    integer,
+    number,
+)
 
 
 class Fault(Exception):
@@ -50,6 +61,10 @@ class Tool:
     def invoke(self, arguments):
         """业务处理器与调用者共享同一份必需输出定义"""
         self.validate(arguments)
+        for spec in arguments.get("forces", ()):
+            invalid = spec.get("params", {}).keys() - set(force_fields(spec["role"]))
+            if invalid:
+                raise Fault("INVALID_DRIVER", f"Unexpected driver fields: {sorted(invalid)}")
         data = self.handle(arguments)
         types = {
             "string": str,
@@ -74,12 +89,14 @@ class Tool:
                 if name not in self.optional:
                     raise Fault("INVALID_PARAMETER", f"Missing: {name}")
             elif not _valid(field, arguments[name]):
-                raise Fault("INVALID_PARAMETER", f"{name}: {field}")
+                raise Fault(
+                    "INVALID_PARAMETER", f"Invalid {name}: check allowed fields, types and ranges"
+                )
 
 
 def _valid(field, value):
     if "enum" in field:
-        return value in field["enum"]
+        return any(type(value) is type(item) and value == item for item in field["enum"])
     match field["type"]:
         case "string":
             return isinstance(value, str) and re.fullmatch(field["pattern"], value) is not None
@@ -90,8 +107,8 @@ def _valid(field, value):
         case "object":
             return (
                 isinstance(value, dict)
-                and value.keys() == field["properties"].keys()
-                and all(_valid(schema, value[key]) for key, schema in field["properties"].items())
+                and set(field["required"]) <= value.keys() <= field["properties"].keys()
+                and all(_valid(field["properties"][key], item) for key, item in value.items())
             )
         case "boolean":
             return type(value) is bool
@@ -147,7 +164,91 @@ DRIVER = {
     "required": list(DRIVER_FIELDS),
     "additionalProperties": False,
 }
+
+
+def _object(properties, *required):
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+_VECTOR = DRIVER_FIELDS["location"]
+_KEYFRAME = _object(
+    {
+        "frame": integer(0, 10000, "帧号"),
+        "location": _VECTOR,
+        "rotation": {**_VECTOR, "description": "XYZ 欧拉角, 弧度"},
+    },
+    "frame",
+    "location",
+)
+_FORCE_PARAMS = {
+    **{
+        k: number()
+        for k in (
+            "speed",
+            "wave_speed",
+            "tube_radius",
+            "penetration",
+            "entry_radius",
+            "channel_radius",
+            "exit_radius",
+            "entry_speed",
+            "channel_speed",
+            "exit_speed",
+            "spread_radius",
+        )
+    },
+    "enabled": {"type": "boolean"},
+    "frame": DRIVER_FIELDS["frame"],
+    "seed": PARAMETERS["seed"],
+    "falloff": choice("CONSTANT", "LINEAR", "SMOOTH", "INVERSE_SQUARE"),
+    "core_ratio": number(0, 1),
+    "mass_response": number(0, 2),
+    "spread": number(0, math.pi),
+    "lift": number(0, 2),
+    "max_spin": number(0, 20 * math.pi),
+    "inward": number(-1, 1),
+    "rise": number(-50, 50),
+    "attraction": number(0, 1),
+    "bullet_speed": number(0.1),
+    "exit_spread": number(0, math.pi),
+    "front_only": {"type": "boolean"},
+    "impact_scale": number(0, 10),
+    "contact_margin": number(0, 2),
+    "physical_collision": {"type": "boolean"},
+    "collision_end_frame": integer(-1, 10000, "末次直接碰撞帧, -1 全程"),
+    "zone_action": choice("ANCHOR", "FROZEN", "SLEEPING", "FREE", "EXCLUDE"),
+}
+FORCES = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 16,
+    "description": "按 object_ref 绑定或调整现有驱动。COLLIDER 使用已有网格, 可指定 motion。新建空驱动给 location, 曲线给世界坐标 points。params 只接受当前角色字段。",
+    "items": _object(
+        {
+            "role": choice(*ROLE_FIELDS),
+            "object_ref": REF,
+            "location": _VECTOR,
+            "radius": DRIVER_FIELDS["radius"],
+            "axis": {**_VECTOR, "description": "世界方向, 非零向量"},
+            "points": {"type": "array", "items": _VECTOR, "minItems": 2, "maxItems": 256},
+            "motion": {"type": "array", "items": _KEYFRAME, "minItems": 2, "maxItems": 256},
+            "replace_motion": {
+                "type": "boolean",
+                "description": "明确允许在副本替换物体原变换动作",
+            },
+            "params": _object(_FORCE_PARAMS),
+        },
+        "role",
+    ),
+}
+EXTENDED = {**EXTRA, "forces": FORCES}
 BUILD = {
+    **EXTENDED,
     **CUT,
     "target": TARGETS,
     **PARAMETERS,
@@ -198,6 +299,10 @@ def builtins_for(service):
                     "maxItems": 16,
                 },
                 "subject": choice("fragments", "rig"),
+                "include_colliders": {
+                    "type": "boolean",
+                    "description": "同屏显示参与碰撞的动画网格, 保留独立的纯碎块检查可另提交默认计划",
+                },
                 "views": {
                     "type": "array",
                     "items": choice(*VIEWS),
@@ -214,6 +319,7 @@ def builtins_for(service):
                 "snapshot_ref",
                 "asset_refs",
                 "subject",
+                "include_colliders",
                 "views",
                 "start",
                 "end",
@@ -248,7 +354,7 @@ def builtins_for(service):
             service.preview_motion,
             {"prediction": "array", "dt": "number"},
             "qd_preview_motion",
-            "根据已发布的物理或动画作品预览起动条件。不是实际轨迹, 不执行烘焙。",
+            "预览静态起动计划。动态碰撞影响需烘焙, affected 为 null 时查 qd_job 实测。",
             {"artifact_ref": REF},
         ),
         Tool(
@@ -294,8 +400,8 @@ def builtins_for(service):
             PLAN_RESULT,
             "qd_plan_update",
             "在独立副本调整已发布作品的参数, 仅重算受影响的产物。省略参数沿用原值, 不降低原交付阶段。",
-            {"artifact_ref": REF, "target": TARGETS, **PARAMETERS},
-            ("target", *PARAMETERS),
+            {"artifact_ref": REF, "target": TARGETS, **PARAMETERS, **EXTENDED},
+            ("target", *PARAMETERS, *EXTENDED),
         ),
         Tool(
             service.export_plan,
@@ -306,7 +412,12 @@ def builtins_for(service):
                 "artifact_ref": REF,
                 "engine": choice("GENERIC", "UNREAL", "UNITY"),
                 "final_pose": {"type": "boolean"},
+                "all_frames": {
+                    "type": "boolean",
+                    "description": "逐帧对照骨骼形变和蒙皮边界, 默认首中末帧",
+                },
             },
+            ("all_frames",),
         ),
         Tool(
             service.compare,
@@ -319,7 +430,7 @@ def builtins_for(service):
             service.inspect,
             {"snapshot_ref": "string", "sources": "array", "assets": "array"},
             "qd_inspect",
-            "检查宿主登记的文件, 获取 15 分钟内有效的快照和源引用。cursor 用于读取下一页。",
+            "获取快照及破碎源 sources、驱动候选 driver_candidates、已有 drivers 和每类允许的 driver_fields。用 next_cursor 翻页。",
             {"input_ref": REF, "cursor": REF},
             ("cursor",),
         ),
@@ -334,9 +445,9 @@ def builtins_for(service):
             service.plan,
             PLAN_RESULT,
             "qd_plan_build",
-            "从同一快照中的源创建破碎、物理、共同场景模拟或绑定计划。输入冻结 15 分钟, 不写 FBX。",
+            "从同一快照构建破碎、物理、模拟或绑定。用 forces 绑定动画碰撞体或新建多种外力。碰撞接触起动需 FROZEN。输入冻结 15 分钟。",
             BUILD,
-            ("additional_sources", "driver"),
+            ("additional_sources", "driver", *EXTENDED),
         ),
         Tool(
             service.submit,

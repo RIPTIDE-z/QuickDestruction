@@ -135,6 +135,8 @@ class ShardPlan:
     mode: str
     # 起动事件, 按帧排序, 同一帧的事件已经合并
     events: tuple
+    # 合并前保留每次计划起动的驱动来源, 不把计划值当作实际位移
+    scheduled: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -590,10 +592,13 @@ def compile_plan(shards, drivers, rules, timing, strikes=()):
         if mode in (ANCHORED, EXCLUDED):
             plans[shard.key] = ShardPlan(mode, ())
             continue
-        events = [driver_event(driver, shard, timing, reference) for driver in sources]
-        events += [strike_event(strike, shard, timing, reference) for strike in strikes]
+        events = [(driver, driver_event(driver, shard, timing, reference)) for driver in sources]
+        events += [
+            (strike.driver, strike_event(strike, shard, timing, reference)) for strike in strikes
+        ]
         kept = []
-        for event in events:
+        scheduled = []
+        for driver, event in events:
             # None 表示碎块不在这个驱动的范围内
             if event is None:
                 continue
@@ -602,5 +607,6 @@ def compile_plan(shards, drivers, rules, timing, strikes=()):
                 clamped += 1
                 event = Event(earliest, event.velocity, event.spin)
             kept.append(event)
-        plans[shard.key] = ShardPlan(mode, merge_events(kept))
+            scheduled.append((event.frame, driver.name, driver.role))
+        plans[shard.key] = ShardPlan(mode, merge_events(kept), tuple(scheduled))
     return Plan(plans, clamped)

@@ -9,13 +9,13 @@ from array import array
 import bpy
 from mathutils import Quaternion, Vector
 
-from ..common import asset, shards
+from ..common import asset, drivers, shards
 from ..common.blender_context import evaluated_mesh
 from ..common.status import CURRENT, rig_status, simulation_status
 from ..domain.intent import VIEWS, frame_file
 from ..tools.Rig.constants import FACE_SHARD_ATTRIBUTE
 from ..tools.Rig.core.check import measure_skin, skin_tolerance
-from .observations import keyframe_issues
+from .observations import contacts, keyframe_issues, scheduled
 
 
 def _roots(request):
@@ -33,8 +33,11 @@ def describe(context, request):
         raise ValueError("Bake the selected assets before animation review")
     for root in roots:
         state = rig_status if request["subject"] == "rig" else simulation_status
-        if state(root, context.scene).state != CURRENT:
-            raise ValueError(f"Outdated {request['subject']}: {root.name}")
+        status = state(root, context.scene)
+        if status.state != CURRENT:
+            raise ValueError(f"Outdated {request['subject']}: {root.name}, {status.reason}")
+        if issues := drivers.collider_issues(context, asset.sim_record(root)):
+            raise ValueError(f"Rebake collider inputs: {issues[0]}")
         if issues := keyframe_issues(root):
             raise ValueError(f"Invalid baked track: {issues[0]}")
     first = max(r["frame_start"] for r in records)
@@ -50,6 +53,9 @@ def describe(context, request):
         raise ValueError(f"Expected frames within {first}..{last}")
     count = (end - start + 1) * len(request["views"])
     render = context.scene.render
+    joint = request.get("include_colliders", False)
+    if joint and not _colliders(context.scene):
+        raise ValueError("No active mesh colliders")
     return {
         "start": start,
         "end": end,
@@ -57,10 +63,27 @@ def describe(context, request):
         "subject": request["subject"],
         "resolution": request["resolution"],
         "fps": render.fps / render.fps_base,
+        "include_colliders": joint,
         "frames": end - start + 1,
         "images": count,
+        "skin_first": {
+            shards.asset_of(root): asset.rig_record(root).get("show_frame") for root in roots
+        }
+        if request["subject"] == "rig"
+        else {},
         "full_range": all((r["frame_start"], r["frame_end"]) == (start, end) for r in records),
     }
+
+
+def _colliders(scene):
+    return [o for o in drivers.driver_objects(scene) if drivers.role_of(o) == drivers.COLLIDER]
+
+
+def _subjects(context, roots, plan):
+    targets = _objects(roots, plan["subject"])
+    if plan["include_colliders"]:
+        targets.extend(_colliders(context.scene))
+    return targets
 
 
 def _objects(roots, subject):
@@ -137,10 +160,12 @@ def _set_mesh(obj, evaluated, graph, palette):
     return obj
 
 
-def _color(index):
+def _color(index, collider=False):
     mat = bpy.data.materials.new("Fragment")
     # Cycles 使用着色节点, 只设置视口颜色会得到整片灰色
     color = (*colorsys.hsv_to_rgb((index * 0.618 + 0.54) % 1, 0.82, 0.74), 1)
+    if collider:
+        color = (1.0, 0.12, 0.015, 1)
     mat.diffuse_color = color
     shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
     shader.inputs["Base Color"].default_value = color
@@ -197,7 +222,8 @@ def _pose(objects, copies, scene, graph):
             # 合并后的蒙皮网格按来源面着色, 整体底座没有碎块编号
             origins = source.data.attributes.get(FACE_SHARD_ATTRIBUTE)
             count = min(64, 1 + max((v.value for v in origins.data), default=0)) if origins else 1
-            palette = [_color(index + i) for i in range(max(1, count))]
+            collision = drivers.role_of(source) == drivers.COLLIDER
+            palette = [_color(index + i, collision) for i in range(max(1, count))]
             obj = _set_mesh(None, evaluated, graph, palette)
             scene.collection.objects.link(obj)
             copies.append(obj)
@@ -277,7 +303,7 @@ def render(context, request, folder):
         plan = describe(context, request)
         if plan != request["timeline"]:
             raise ValueError("Animation changed after planning")
-        return {"cameras": _draw(context, _objects(roots, plan["subject"]), plan, folder, True)}
+        return {"cameras": _draw(context, _subjects(context, roots, plan), plan, folder, True)}
     view = request["view"]
     frame = request["frame"]
     plan = {"start": frame, "end": frame, "views": [view], "resolution": 512}
@@ -387,19 +413,54 @@ def _motion(roots, graph):
     return {"shards": count, "displaced": moved, "max_distance_bu": peak, "anchor_drift": drift}
 
 
+def _event_frames(roots, plan, read):
+    """交接记录按原始帧号索引, 汇总时不重复累计各机位"""
+    rows = {f: [] for f in _frames(plan)}
+    for root in roots:
+        recorded = read(asset.sim_record(root))
+        if recorded is None:
+            return None
+        for event in recorded:
+            if event["frame"] in rows:
+                rows[event["frame"]].append({"asset_ref": shards.asset_of(root), **event})
+    return rows
+
+
 def verify(context, request, folder):
     """新进程重新打开源场景, 逐帧回读 PNG, 证据页保留全部帧而非仅抽样"""
     plan = request["timeline"]
     roots = _roots(request)
-    objects = _objects(roots, plan["subject"])
+    if describe(context, request) != plan:
+        raise ValueError("Animation changed before readback")
+    objects = _subjects(context, roots, plan)
+    events = _event_frames(roots, plan, contacts)
+    planned = _event_frames(roots, plan, scheduled)
+    colliders = _colliders(context.scene)
     skin = _skin_checks(context, roots, plan)
     rows = []
     last = {}
+    samples = {}
     for frame in _frames(plan):
         _cancel(folder)
         context.scene.frame_set(frame)
         graph = context.evaluated_depsgraph_get()
         motion = _motion(roots, graph)
+        samples[str(frame)] = {
+            "frame": frame,
+            "motion": motion,
+            "contacts": events[frame] if events is not None else None,
+            "scheduled": planned[frame] if planned is not None else None,
+            "colliders": [
+                {
+                    "label": o.name,
+                    "world_matrix": [
+                        v for axis in o.evaluated_get(graph).matrix_world for v in axis
+                    ],
+                }
+                for o in colliders
+            ],
+            "skin": skin[frame],
+        }
         for view in plan["views"]:
             name = frame_file(frame, view)
             expected = _projection(objects, graph, request["cameras"][view], plan["resolution"])
@@ -412,8 +473,6 @@ def verify(context, request, folder):
                 "frame": frame,
                 "view": view,
                 "file": name,
-                "motion": motion,
-                "skin": skin[frame],
                 **stats,
             }
             row["unchanged_pixels"] = last.get(view) == stats["pixel_hash"]
@@ -426,4 +485,4 @@ def verify(context, request, folder):
                     )
                     + "\n"
                 )
-    return {"images": rows}
+    return {"images": rows, "samples": samples}

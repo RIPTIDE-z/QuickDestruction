@@ -61,6 +61,35 @@ FIELDS = (
     Input("end_frame", "simulation", "frame_end", integer(1, 10000, "从第 0 帧烘焙到该帧"), 90),
     Input("rig_mode", "rig", "rig_mode", choice("SHARDS", "SWAP"), "SHARDS"),
 )
+
+
+def number(low=0, high=10000):
+    return {"type": "number", "minimum": low, "maximum": high}
+
+
+# 仅有显式覆盖时才写入, 保留材质预设和求解器自己的默认值
+OVERRIDES = {
+    "physics": {
+        "density": number(1, 30000),
+        "friction": number(0, 1),
+        "restitution": number(0, 1),
+        "linear_damping": number(0, 1),
+        "angular_damping": number(0, 1),
+        "resistance": number(0.01, 100),
+        "anchor_height": number(),
+        "collision_shape": choice("CONVEX_HULL", "MESH", "COMPOUND"),
+        "margin_mode": choice("AUTO", "FIXED"),
+        "margin": number(0, 1),
+    },
+    "simulation": {
+        "quality": choice("PREVIEW", "FINAL"),
+        "substeps": integer(1, 200, "每帧子步下限"),
+        "solver_iterations": integer(1, 100, "求解迭代次数"),
+        "time_scale": number(0.01, 10),
+        "frame_start": integer(0, 9999, "首帧"),
+    },
+}
+EXTRA = {k: v for group in OVERRIDES.values() for k, v in group.items()}
 PARAMETERS = {field.key: field.schema for field in FIELDS}
 TARGETS = choice("fracture", "physics", "simulation", "rig")
 
@@ -77,4 +106,57 @@ def recipes(args, products):
         )
     if "simulation" in result:
         result["simulation"].update(frame_start=0, quality="FINAL")
+    for stage, options in OVERRIDES.items():
+        if stage in result:
+            result[stage].update({k: args[k] for k in options if k in args})
     return result
+
+
+# 每种角色在界面上显示的字段, 按用途分组, 组与组之间留空; 与角色无关的字段不显示
+# 分组依次是: 时间, 强度与衰减, 方向, 自转与随机; 弹道与区域各有自己的分组
+ROLE_FIELDS = {
+    "EXPLOSION": (
+        ("frame", "wave_speed"),
+        ("speed", "falloff", "core_ratio", "mass_response"),
+        ("spread", "lift"),
+        ("max_spin", "seed"),
+    ),
+    "PUSH": (
+        ("frame", "wave_speed"),
+        ("speed", "falloff", "core_ratio", "mass_response"),
+        ("spread", "front_only"),
+        ("max_spin", "seed"),
+    ),
+    "VORTEX": (
+        ("frame", "wave_speed"),
+        ("speed", "falloff", "core_ratio", "mass_response"),
+        ("inward", "rise", "spread"),
+        ("max_spin", "seed"),
+    ),
+    "CURVE_FLOW": (
+        ("frame", "wave_speed"),
+        ("speed", "falloff", "core_ratio", "mass_response"),
+        ("tube_radius", "attraction", "spread"),
+        ("max_spin", "seed"),
+    ),
+    "PROJECTILE": (
+        ("frame", "bullet_speed", "penetration"),
+        ("entry_radius", "entry_speed"),
+        ("channel_radius", "channel_speed"),
+        ("exit_radius", "exit_speed", "exit_spread"),
+        ("spread", "falloff", "core_ratio", "mass_response"),
+        ("max_spin", "seed"),
+    ),
+    "COLLIDER": (
+        ("impact_scale", "contact_margin", "physical_collision", "collision_end_frame"),
+        ("spread_radius", "wave_speed", "speed"),
+        ("falloff", "core_ratio", "mass_response"),
+        ("spread", "max_spin", "seed"),
+    ),
+    "ZONE": (("zone_action",),),
+}
+
+
+def force_fields(role):
+    """宿主、场景检查和编辑共用同一份公开字段"""
+    return ["enabled", *(key for group in ROLE_FIELDS[role] for key in group)]

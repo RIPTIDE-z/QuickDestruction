@@ -6,10 +6,10 @@ from pathlib import Path
 
 import bpy
 
-from ..common import asset, busy, shards
-from ..domain.intent import recipes
+from ..common import asset, busy, drivers, shards
+from ..common.status import keyframe_issues
+from ..domain.intent import OVERRIDES, force_fields, recipes
 from ..framework import pipeline
-from ..tools.Drivers.api import add_driver
 from ..tools.MeshFracture.api import source_issues
 from . import delivery, editing, preview
 from .observations import Scope, object_state
@@ -49,6 +49,8 @@ def _blockers(obj):
     flags = []
     if obj.library or not obj.is_editable or obj.data.users != 1:
         flags.append("SHARED_OR_LINKED")
+    if drivers.role_of(obj) != drivers.NONE:
+        flags.append("DRIVER_OBJECT")
     if obj.animation_data or obj.data.animation_data or obj.modifiers or obj.data.shape_keys:
         flags.append("EVALUATED_INPUT")
     if obj.parent or obj.constraints or obj.rigid_body or obj.hide_get() or obj.hide_viewport:
@@ -89,6 +91,19 @@ def inspect_scene(context, snapshot):
             for s in pipeline.ordered_stages()
             if s.auto_update
         }
+        # 快照检查在后台完整求值, 避免面板的轻量状态被当作逐帧验收
+        if stages.get("simulation", {}).get("state") == "CURRENT":
+            issues = keyframe_issues(root) or drivers.collider_issues(
+                context, asset.sim_record(root)
+            )
+            if issues:
+                for key in ("simulation", "rig"):
+                    if stages.get(key, {}).get("state") == "CURRENT":
+                        stages[key] = {
+                            "state": "OUTDATED",
+                            "reason": issues[0]["reason"],
+                            "detail": issues[0],
+                        }
         assets.append(
             {
                 "asset_ref": uid,
@@ -102,6 +117,20 @@ def inspect_scene(context, snapshot):
         "scene": scene.name,
         "view_layer": context.view_layer.name,
         "sources": sources,
+        "drivers": editing.inventory(scene, lambda name: _ref(snapshot, name)),
+        "driver_fields": {role: force_fields(role) for role in drivers.ROLE_FIELDS},
+        "driver_candidates": [
+            {
+                "object_ref": _ref(snapshot, o.name),
+                "label": o.name,
+                "kind": o.type,
+                "role": drivers.role_of(o),
+                "has_action": bool(o.animation_data and o.animation_data.action),
+                "can_collider": o.type == "MESH" and not o.rigid_body,
+            }
+            for o in context.view_layer.objects
+            if editing.can_bind(o)
+        ],
         "assets": assets,
         "blender": bpy.app.version_string,
         "frame": scene.frame_current,
@@ -156,16 +185,50 @@ def _sources(context, args):
 def _check_edit(roots, edit, dirty):
     if not edit:
         return
-    if "fracture" in dirty:
+    if any("fracture" in stages for stages in dirty.values()):
         raise RequestError("FRAGMENT_STALE", "Cannot edit fragments during a topology rebuild")
     try:
-        editing.targets(roots, edit)
+        owner, _ = editing.targets(roots, edit)
     except ValueError as error:
         raise RequestError("INVALID_FRAGMENT", str(error)) from error
-    dirty.add("physics")
+    dirty[shards.asset_of(owner)].add("physics")
 
 
-def _plan(context, args):
+def _configure(context, args, sources, required):
+    """预检和计算在各自的临时进程应用同一份指令, 更新时仅执行本次显式变更"""
+    specs = list(args.get("forces", []))
+    if driver := args.get("driver"):
+        if specs:
+            raise RequestError("INVALID_PARAMETER", "Choose driver or forces")
+        specs = [
+            {
+                "role": driver["role"],
+                "location": driver["location"],
+                "radius": driver["radius"],
+                "params": {"frame": driver["frame"], "speed": driver["speed"]},
+            }
+        ]
+    for stage, fields in OVERRIDES.items():
+        if stage not in required and fields.keys() & args.keys():
+            raise RequestError("INVALID_PARAMETER", f"Options require {stage}")
+    if specs and "simulation" not in required:
+        raise RequestError("INVALID_PARAMETER", "Drivers require a simulation")
+    start = args.get("frame_start", 0)
+    end = args.get("end_frame", 90)
+    if start >= end:
+        raise RequestError("INVALID_PARAMETER", "frame_start must precede end_frame")
+
+    def reference(name):
+        return _ref(args["snapshot_ref"], name)
+
+    try:
+        motions = editing.configure(context, specs, reference, sources, start, end)
+        return motions, editing.inventory(context.scene, reference)
+    except (ValueError, RuntimeError) as exc:
+        raise RequestError("INVALID_DRIVER", str(exc)) from exc
+
+
+def _resolve(context, args):
     """冻结各工具的完整生效配方, 不接受来自模型的文件路径或面板指针"""
     sources, roots = _sources(context, args)
     parent = args.get("parent")
@@ -174,44 +237,47 @@ def _plan(context, args):
     required = graph.dependencies([target])
     if any(not graph.nodes[key].automatic for key in required):
         raise RequestError("EXPLICIT_EXPORT_REQUIRED", "Use a separate export plan")
-    driver = args.get("driver")
-    if driver and ("simulation" not in required or driver["frame"] >= args["end_frame"]):
-        raise RequestError(
-            "INVALID_PARAMETER", "Driver requires a simulation and a frame before its end"
-        )
     inputs = recipes(args, required)
     configs = {
         key: pipeline.stage_spec(key).normalize(inputs[key])
         for key in graph.order
         if key in required
     }
-    dirty = set(configs)
+    dirty = {name: set(configs) for name in sources}
     if parent:
         old = parent["plan"]
+        _check_build(old)
         if old["target"] not in required:
             raise RequestError("TARGET_REGRESSION", "Choose an equal or later target")
         if len(sources) > 1 and old["configs"]["fracture"]["method"] != args["method"]:
             raise RequestError("MEMBERSHIP_CHANGED", "Start a new plan to change group membership")
         dirty = {
-            key
-            for key, values in configs.items()
-            if values != old["configs"].get(key)
-            or any(
-                pipeline.stage_spec(key).status(root, context.scene).state != "CURRENT"
-                for root in roots
-            )
+            shards.asset_of(root): {
+                key
+                for key, values in configs.items()
+                if values != old["configs"].get(key)
+                or pipeline.stage_spec(key).status(root, context.scene).state != "CURRENT"
+                or (key == "simulation" and (args.get("forces") or args.get("driver")))
+            }
+            for root in roots
         }
-        # 旧版本的几何可能经历手动编辑, 不能把自动重切当成等价的迁移
-        _check_build(old)
     _check_edit(roots, args.get("edit"), dirty)
-    pending = graph.pending({"target": [target]}, {"target": dirty})
+    pending = graph.pending({member: [target] for member in dirty}, dirty)
+    # 重切后路径不再代表原碎块, 不能自动把固定标记迁移到同序号的新块
+    pins = {
+        shards.asset_of(root): sum(shards.is_pinned(o) for o in asset.shards_of(root))
+        for root in roots
+        if shards.asset_of(root) in pending.get("fracture", ())
+    }
     return {
         "execute": list(pending),
         "checks": [rule.code for rule in pipeline.reviewer().profiles[target].rules],
         "build_id": _build_identity(),
         "edit": args.get("edit"),
         "sources": sources,
-        "driver": driver,
+        "members": {key: list(members) for key, members in pending.items()},
+        "impact": {"lost_pins": pins},
+        "snapshot_ref": args["snapshot_ref"],
         "target": target,
         "configs": configs,
         "frame": context.scene.frame_current,
@@ -219,6 +285,24 @@ def _plan(context, args):
         "view_layer": context.view_layer.name,
         "blender": bpy.app.version_string,
     }
+
+
+def _apply_drivers(context, args, plan):
+    """只在隔离副本执行驱动写入, 预检与实际计算共享同一入口"""
+    motions, inventory = _configure(context, args, plan["sources"], plan["configs"])
+    simulation = plan["configs"].get("simulation", {})
+    start, end = simulation.get("frame_start", 0), simulation.get("frame_end", 90)
+    plan["impact"]["outside_window"] = [
+        row["label"]
+        for row in inventory
+        if row["enabled"] and "frame" in row["params"] and not start <= row["params"]["frame"] < end
+    ]
+    plan.update(drivers=inventory, motions=motions)
+    return plan
+
+
+def _plan(context, args):
+    return _apply_drivers(context, args, _resolve(context, args))
 
 
 def _review(context, roots, target, source):
@@ -282,20 +366,27 @@ def _fingerprints(report):
             fingerprints[name] = hashlib.sha256(json.dumps(data).encode()).hexdigest()
         if probe == "playback" and isinstance(detail, dict) and "track_hash" in detail:
             fingerprints[name] = detail["track_hash"]
+            fingerprints[name + "/contacts"] = detail.get("contact_hash")
     return fingerprints
 
 
 def _execute(context, request, folder):
     plan = request["plan"]
-    if plan != _plan(context, request["arguments"]):
-        raise RequestError("PLAN_STALE", "Resolved configuration changed")
-    sources = [context.scene.objects[name] for name in plan["sources"]]
     parent = request["arguments"].get("parent")
     baseline = (
         parent["baseline"]
         if parent
         else {o.name: object_state(o) for o in context.view_layer.objects}
     )
+    # 预检在独立进程修改本次指定对象, 保护基线必须先于这些修改采集
+    resolved = _resolve(context, request["arguments"])
+    if any(resolved[k] != plan.get(k) for k in resolved if k != "impact"):
+        raise RequestError("PLAN_STALE", "Inputs changed before driver configuration")
+    if plan != _apply_drivers(context, request["arguments"], resolved):
+        raise RequestError("PLAN_STALE", "Resolved configuration changed")
+    sources = [context.scene.objects[name] for name in plan["sources"]]
+    for name in plan["motions"]:
+        baseline[name]["matrix"] = object_state(context.scene.objects[name])["matrix"]
     configs = plan["configs"]
     # 编辑入口自己检查空闲状态, 必须在持有管线锁之前同步执行
     if parent:
@@ -304,22 +395,16 @@ def _execute(context, request, folder):
             editing.apply(context, roots, edit)
     with busy.holding():
         if not parent:
-            if driver := plan["driver"]:
-                obj = add_driver(
-                    context,
-                    driver["role"],
-                    location=driver["location"],
-                    frame=driver["frame"],
-                    speed=driver["speed"],
-                )
-                obj.empty_display_size = driver["radius"]
-                context.view_layer.update()
             steps = pipeline.stage_spec("fracture").run_steps(context, sources, configs["fracture"])
             result = _drain(steps, folder)
             roots = list(dict.fromkeys(result.source_to_asset[obj] for obj in sources))
         refs = tuple(shards.asset_of(root) for root in roots)
         graph = pipeline.product_graph(pipeline.ordered_stages())
-        pending = {key: refs for key in plan["execute"] if key != "fracture" or parent}
+        pending = (
+            plan["members"]
+            if parent
+            else {key: refs for key in plan["execute"] if key != "fracture"}
+        )
         batches = graph.batches(pending, lambda key, _member: configs[key])
         _drain(pipeline.execute_batches(context, roots, batches), folder)
         roots = [_root(ref) for ref in refs]
@@ -341,6 +426,22 @@ def _execute(context, request, folder):
     }
 
 
+def _check_drivers(context, plan, report):
+    """用重开副本的驱动快照与实际动画曲线核对请求"""
+    actual_drivers = editing.inventory(context.scene, lambda name: _ref(plan["snapshot_ref"], name))
+    if actual_drivers != plan["drivers"]:
+        raise RequestError(
+            "DRIVER_DRIFT", "Driver configuration or animation changed after reopening"
+        )
+    for name, keys in plan["motions"].items():
+        try:
+            editing.check_motion(context.scene.objects[name], keys)
+        except ValueError as exc:
+            raise RequestError("DRIVER_DRIFT", str(exc)) from exc
+    report["drivers"] = actual_drivers
+    report["motion_keys_checked"] = sum(map(len, plan["motions"].values()))
+
+
 def _verify(context, request):
     """在新进程重建观测, 不能用执行进程的通过标记代替验证"""
     roots = [_root(ref) for ref in request["asset_refs"]]
@@ -350,10 +451,16 @@ def _verify(context, request):
     _check_build(plan)
     context.scene.frame_set(plan["frame"])
     report = _review(context, roots, plan["target"], "reopened_evaluated")
-    for name, actual in _fingerprints(report).items():
-        if request["fingerprints"].get(name) != actual:
+    actual = _fingerprints(report)
+    for name in sorted(request["fingerprints"].keys() | actual.keys()):
+        if (
+            name not in actual
+            or name not in request["fingerprints"]
+            or request["fingerprints"][name] != actual[name]
+        ):
             report["verification"] = "failed"
             report["checks"].append({"code": "REOPEN_DRIFT", "probe": name, "status": "failed"})
+    _check_drivers(context, plan, report)
     changes = []
     for name, previous in request["baseline"].items():
         obj = context.view_layer.objects.get(name)

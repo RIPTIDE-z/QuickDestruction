@@ -71,7 +71,7 @@ class Session:
     capped: bool = False
 
 
-def _check_assets(roots):
+def _check_assets(roots, scene):
     """每个资产的物理都必须处于输入未变的状态
 
     roots 资产根集合序列
@@ -81,7 +81,7 @@ def _check_assets(roots):
     result = []
     for root in roots:
         # 物理过期说明碎块数或刚体数据变了, 烘焙出的质量与质心不可信
-        if physics_status(root).state != CURRENT:
+        if physics_status(root, scene).state != CURRENT:
             raise SimulationError('Apply physics to "{name}" first', name=root.name)
         result.append((root, asset.shards_of(root)))
     return result
@@ -173,7 +173,7 @@ def suggestion(context, roots, values):
     """
     scene = context.scene
     # 物理过期时不能编译计划
-    if any(physics_status(root).state != CURRENT for root in roots):
+    if any(physics_status(root, scene).state != CURRENT for root in roots):
         return 0, False
     # 面板重绘时经缓存调用本函数, 输入变化才真正进来; 输入不满足时静默返回而不是报错
     try:
@@ -203,7 +203,7 @@ def build(context, roots, values):
     # 没有刚体世界说明还没有应用过物理
     if world is None or world.collection is None:
         raise SimulationError("Apply physics before simulating")
-    pairs = _check_assets(roots)
+    pairs = _check_assets(roots, scene)
     _check_parents(pairs)
     _check_animation(pairs)
     start, end, dt = _timing(scene, values)

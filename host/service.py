@@ -1,6 +1,7 @@
 """唯一的任务服务, CLI 和 MCP 共用相同输入检查、权限与结果"""
 
 import base64
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -9,6 +10,17 @@ from source.domain.intent import frame_file
 from .contracts import Fault, builtins_for
 from .runtime import launch, published, reconcile, worker
 from .storage import TTL, decode, digest, read, uid
+
+
+def _verified_json(path, expected):
+    """校验和解析同一份字节, 防止文件在两次读取之间被替换"""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise Fault("CONTENT_CHANGED", "Missing verification data") from exc
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise Fault("CONTENT_CHANGED", "Content changed or unverified")
+    return decode(raw)
 
 
 class Service:
@@ -40,12 +52,15 @@ class Service:
             raise Fault("INVALID_INPUT", "Expected a trusted local blend file")
         return {"input_ref": self.store.put("input", {"path": str(path)})}
 
-    def _page(self, kind, owner, values, offset=0):
+    def _page(self, kind, owner, values, offset=0, *, total=None):
+        if total is None:
+            total = len(values)
+            values = values[offset : offset + 32]
         end = offset + 32
         token = None
-        if end < len(values):
+        if end < total:
             token = self.store.put("cursor", {"kind": kind, "owner": owner, "offset": end}, TTL)
-        return {"items": values[offset:end], "total": len(values), "next_cursor": token}
+        return {"items": values, "total": total, "next_cursor": token}
 
     def inspect(self, args):
         ref = args["input_ref"]
@@ -72,13 +87,17 @@ class Service:
             )
         if digest(Path(entry["path"])) != record["hash"]:
             raise Fault("SNAPSHOT_STALE", "Input changed, inspect again")
-        result = self._page("sources", snap, data.pop("sources"), offset)
+        # 三份清单共用页游标, 防止大量场景对象重复灌入每次检查
+        lists = {key: data.pop(key, []) for key in ("sources", "drivers", "driver_candidates")}
+        result = self._page("sources", snap, max(lists.values(), key=len), offset)
         return {
             **data,
             "snapshot_ref": snap,
             "expires_in_s": TTL,
-            "sources": result["items"],
-            "total": result["total"],
+            **{k: v[offset : offset + 32] for k, v in lists.items()},
+            "total": len(lists["sources"]),
+            "driver_total": len(lists["drivers"]),
+            "candidate_total": len(lists["driver_candidates"]),
             "next_cursor": result["next_cursor"],
         }
 
@@ -128,8 +147,12 @@ class Service:
             "plan_ref": plan,
             "build_id": resolved["build_id"],
             "execute": resolved["execute"],
+            "members": resolved["members"],
+            "impact": resolved["impact"],
             "sources": resolved["sources"],
             "checks": resolved["checks"],
+            "drivers": resolved["drivers"],
+            "motion_targets": list(resolved["motions"]),
             "expires_in_s": TTL,
             "writes": ["new_blend"],
             "code": "OK",
@@ -163,7 +186,7 @@ class Service:
     def update_plan(self, args):
         path, parent = published(self.store, args["artifact_ref"])
         arguments = {
-            **parent["arguments"],
+            **{k: v for k, v in parent["arguments"].items() if k not in {"forces", "driver"}},
             **{k: v for k, v in args.items() if k != "artifact_ref"},
             "parent": parent["proof"],
         }
@@ -189,7 +212,11 @@ class Service:
             "expires_in_s": TTL,
             "writes": ["new_blend"],
             "execute": resolved["execute"],
+            "members": resolved["members"],
+            "impact": resolved["impact"],
             "edit": resolved.get("edit"),
+            "drivers": resolved["drivers"],
+            "motion_targets": list(resolved["motions"]),
             "sources": resolved["sources"],
             "reused": sorted(set(resolved["configs"]) - set(resolved["execute"])),
         }
@@ -218,6 +245,7 @@ class Service:
             "ready": True,
             "expires_in_s": TTL,
             "writes": sorted(data["files"]),
+            "pose_samples": {k: len(v.get("sample_frames", ())) for k, v in data["files"].items()},
         }
 
     def _animation_input(self, args):
@@ -247,6 +275,7 @@ class Service:
         request = {
             "asset_refs": refs,
             "subject": args.get("subject", "fragments"),
+            "include_colliders": args.get("include_colliders", False),
             "resolution": args.get("resolution", 512),
             "views": args.get("views", ["front", "right", "top", "iso"]),
         }
@@ -284,32 +313,34 @@ class Service:
         result = decode(row["result"]) if row["result"] else {}
         if row["state"] == "failed" and result.get("diagnostic_hash"):
             evidence = folder / "diagnostics.json"
-            if not evidence.is_file() or digest(evidence) != result["diagnostic_hash"]:
-                raise Fault("CONTENT_CHANGED", "Diagnostics changed")
-            details = read(evidence).get(name)
+            data = _verified_json(evidence, result["diagnostic_hash"])
+            details = data["frames"].get(name)
             if details is None:
                 raise Fault("INVALID_PARAMETER", "Unknown diagnostic frame")
-            return self._image(folder / "compute" / name, {**details, "image_status": "diagnostic"})
+            return self._image(
+                folder / "compute" / name,
+                {**data["samples"][str(args["frame"])], **details, "image_status": "diagnostic"},
+            )
         if row["state"] != "succeeded" or not result.get("timeline"):
             raise Fault("NOT_PUBLISHED", "Animation review has not been published")
         intent = read(folder / "publish_intent.json")
         manifest = folder / "published" / "manifest.json"
         if name not in intent["files"]:
             raise Fault("INVALID_PARAMETER", "Frame or angle is outside this review")
-        if not manifest.is_file() or digest(manifest) != intent["manifest"]:
-            raise Fault("CONTENT_CHANGED", "Animation manifest changed")
+        data = _verified_json(manifest, intent["manifest"])
         path = manifest.parent / name
-        if not path.is_file() or digest(path) != intent["files"][name]:
-            raise Fault("CONTENT_CHANGED", "Frame changed or missing")
-        details = read(manifest)["frames"][name]
+        details = {**data["samples"][str(args["frame"])], **data["frames"][name]}
+        if details["sha256"] != intent["files"][name]:
+            raise Fault("CONTENT_CHANGED", "Frame manifest changed")
         return self._image(path, {**details, "image_status": "verified"})
 
     def view(self, args):
         path, data = published(self.store, args["artifact_ref"])
         proof = data["proof"]
-        limit = proof["plan"]["configs"].get("simulation", {}).get("frame_end", 10000)
-        if args["frame"] > limit:
-            raise Fault("INVALID_PARAMETER", f"Last frame: {limit}")
+        simulation = proof["plan"]["configs"].get("simulation", {})
+        first, limit = simulation.get("frame_start", 0), simulation.get("frame_end", 10000)
+        if not first <= args["frame"] <= limit:
+            raise Fault("INVALID_PARAMETER", f"Expected frames within {first}..{limit}")
         folder = self.store.root / uid()
         result = worker(
             self.blender,
@@ -326,7 +357,6 @@ class Service:
 
     @staticmethod
     def _image(path, result):
-        import hashlib
 
         if not path.is_file():
             raise Fault("CONTENT_CHANGED", "Image missing")
@@ -408,14 +438,19 @@ class Service:
         row = reconcile(self.store, row)
         ref = row["id"]
         if "evidence_ref" in args:
+            if (
+                not row["result"]
+                or decode(row["result"]).get("evidence_ref") != args["evidence_ref"]
+            ):
+                raise Fault("INVALID_REFERENCE", "Evidence does not belong to this result")
             return self._evidence(ref, args)
         if "cursor" in args:
             raise Fault("INVALID_CURSOR", "Missing evidence_ref")
         if row["result"]:
             result = decode(row["result"])
-            if result.get("artifact_ref"):
-                published(self.store, ref)
-            elif result.get("files") or result.get("viewer"):
+            if row["state"] == "cancelled":
+                return {"job_ref": ref, "job_state": "cancelled", "publication": "none"}
+            if row["state"] == "succeeded" and result.get("publication") == "published":
                 from .runtime import checked_manifest
 
                 checked_manifest(self.store, ref)
@@ -437,7 +472,8 @@ class Service:
 
     def _evidence(self, ref, args):
         evidence = args["evidence_ref"]
-        if self.store.get("evidence", evidence)["job"] != ref:
+        binding = self.store.get("evidence", evidence)
+        if binding["job"] != ref:
             raise Fault("INVALID_REFERENCE", "Wrong job")
         offset = 0
         if "cursor" in args:
@@ -445,18 +481,24 @@ class Service:
             if page["kind"] != "evidence" or page["owner"] != evidence:
                 raise Fault("INVALID_CURSOR", "Evidence changed")
             offset = page["offset"]
-        facts = read(self.store.root / ref / "evidence.json")
+        facts = _verified_json(self.store.root / ref / "evidence.json", binding.get("sha256"))
+        # 大段轨迹只展开当前页, 仍然核对全部原始字节
         rows = []
+        total = 0
         for key, value in facts.items():
             if isinstance(value, dict) and "tracks" in value:
-                rows.append(
-                    {"probe": key, "detail": {k: v for k, v in value.items() if k != "tracks"}}
-                )
+                if offset <= total < offset + 32:
+                    rows.append(
+                        {"probe": key, "detail": {k: v for k, v in value.items() if k != "tracks"}}
+                    )
+                total += 1
                 value = value["tracks"]
-            for detail in value if isinstance(value, list) else [value]:
+            group = value if isinstance(value, list) else [value]
+            for detail in group[max(0, offset - total) : max(0, offset + 32 - total)]:
                 rows.append({"probe": key, "detail": detail})
+            total += len(group)
         return {
             "job_ref": ref,
             "evidence_ref": evidence,
-            **self._page("evidence", evidence, rows, offset),
+            **self._page("evidence", evidence, rows, offset, total=total),
         }

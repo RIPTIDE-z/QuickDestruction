@@ -3,6 +3,9 @@
 网格破碎的求解策略与物理设置的质量计算共用
 """
 
+import hashlib
+from array import array
+
 import bmesh
 from mathutils import Vector
 
@@ -151,3 +154,27 @@ def convex_hull_volume(bm):
         return abs(hull.calc_volume(signed=True))
     finally:
         hull.free()
+
+
+def _buffer(digest, collection, name, kind, width=1):
+    """批量读取数据写入摘要, 避免把百万顶点的坐标放进反馈消息"""
+    values = array(kind, [0]) * (len(collection) * width)
+    collection.foreach_get(name, values)
+    digest.update(len(values).to_bytes(8))
+    digest.update(values)
+
+
+def geometry_digest(mesh, *, shape_only=False):
+    """比较顶点、拓扑、材质分配和 UV, 不使用跨进程会变化的内存地址"""
+    digest = hashlib.sha256()
+    _buffer(digest, mesh.vertices, "co", "f", 3)
+    _buffer(digest, mesh.edges, "vertices", "i", 2)
+    _buffer(digest, mesh.loops, "vertex_index", "i")
+    _buffer(digest, mesh.polygons, "loop_start", "i")
+    if shape_only:
+        return digest.hexdigest()
+    _buffer(digest, mesh.polygons, "material_index", "i")
+    for layer in mesh.uv_layers:
+        digest.update(layer.name.encode())
+        _buffer(digest, layer.uv, "vector", "f", 2)
+    return digest.hexdigest()

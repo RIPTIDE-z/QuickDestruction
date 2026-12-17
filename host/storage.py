@@ -181,11 +181,8 @@ class Store:
             if state not in ACTIVE:
                 return
             if state == "cancel_requested" and result["job_state"] != "unknown":
-                result = {**result, "job_state": "cancelled", "publication": "none"}
-                result.pop("artifact_ref", None)
-                result.pop("files", None)
-                if "state_delta" in result:
-                    result["state_delta"]["scope"] = "isolated_candidate"
+                # 只保留取消事实, 不让尚未发布的文件、播放器或候选版本泄漏到终态
+                result = {"job_state": "cancelled", "publication": "none"}
             elif staged:
                 published = self.root / ref / "published"
                 if published.exists():

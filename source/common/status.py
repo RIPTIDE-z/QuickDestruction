@@ -5,6 +5,9 @@
 """
 
 import hashlib
+import json
+import math
+from array import array
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,6 +22,9 @@ CURRENT = "CURRENT"
 SHARD_COUNT_MESSAGE = "The number of shards changed"
 # 物理过期原因: 有碎块的刚体数据被删除
 LOST_BODY_MESSAGE = "Some shards lost their rigid body"
+BODY_DRIFT_MESSAGE = "Rigid body settings changed or missing, reapply physics"
+SLOT_DRIFT_MESSAGE = "Baked action slot changed or missing"
+BINDING_DRIFT_MESSAGE = "Baked samples, events or rest state changed"
 # 资产本身不可用
 INVALID_ASSET_MESSAGE = "The asset is not usable"
 
@@ -45,7 +51,65 @@ def fracture_status(root):
     return Status(CURRENT) if pieces else Status(NONE)
 
 
-def physics_status(root):
+def _baseline(record, key, kind):
+    """旧记录缺项或损坏时拒绝复用, 不让面板绘制抛出 JSON 异常"""
+    try:
+        value = json.loads(record.get(key, ""))
+    except (ValueError, TypeError):
+        return kind()
+    return value if isinstance(value, kind) else kind()
+
+
+def body_signature(piece):
+    """记录实际写入的刚体设置, 临时求解时启用的开关在事务退出后恢复"""
+    body = piece.rigid_body
+    if not body:
+        return None
+    fields = "type enabled kinematic collision_shape mesh_source use_deform mass friction restitution linear_damping angular_damping use_margin collision_margin use_deactivation use_start_deactivated deactivate_linear_velocity deactivate_angular_velocity"
+    values = [getattr(body, key) for key in fields.split()]
+    # 路径相同但局部几何改变也会改变碰撞形状和质量依据
+    from .geometry import geometry_digest
+
+    values.append(geometry_digest(piece.data, shape_only=True))
+    if body.collision_shape == "COMPOUND":
+        for child in sorted(piece.children, key=lambda obj: obj.name):
+            if child.type == "MESH":
+                values.append(
+                    (
+                        child.name,
+                        tuple(v for row in child.matrix_basis for v in row),
+                        geometry_digest(child.data, shape_only=True),
+                        child.rigid_body.collision_shape if child.rigid_body else None,
+                    )
+                )
+    return hashlib.sha256(
+        repr((tuple(shards.path_of(piece)), values, tuple(body.collision_collections))).encode()
+    ).hexdigest()
+
+
+def body_matches(root, pieces, scene=None):
+    from . import rigidbody
+
+    record = asset.physics_record(root) or {}
+    expected = _baseline(record, "bodies_json", list)
+    members = _baseline(record, "membership_json", list)
+    return [
+        i < len(expected)
+        and expected[i] == body_signature(piece)
+        and piece.rigid_body is not None
+        and (
+            scene is None
+            or (
+                scene.rigidbody_world is not None
+                and i < len(members)
+                and members[i] == rigidbody.in_world(scene.rigidbody_world, piece)
+            )
+        )
+        for i, piece in enumerate(pieces)
+    ]
+
+
+def physics_status(root, scene=None):
     """资产的物理状态: 没有生效记录为未完成; 碎块数变了或刚体数据丢了为已过期
 
     root 资产根集合
@@ -62,6 +126,8 @@ def physics_status(root):
         return Status(OUTDATED, SHARD_COUNT_MESSAGE)
     if any(piece.rigid_body is None for piece in pieces):
         return Status(OUTDATED, LOST_BODY_MESSAGE)
+    if not all(body_matches(root, pieces, scene)):
+        return Status(OUTDATED, BODY_DRIFT_MESSAGE)
     return Status(CURRENT)
 
 
@@ -167,23 +233,62 @@ def drivers_signature(scene):
     return drivers.digest([drivers.snapshot(obj) for obj in drivers.driver_objects(scene)])
 
 
-def _run_partners_changed(run, run_id):
+def simulation_binding(root, record):
+    """会话绑定每个资产的固定标志、静止基线、采样和交接记录"""
+    digest = hashlib.sha256()
+    for piece in asset.shards_of(root):
+        rest = asset.rest_matrix(piece)
+        digest.update(
+            repr(
+                (
+                    tuple(shards.path_of(piece)),
+                    shards.is_pinned(piece),
+                    tuple(v for row in rest for v in row) if rest else None,
+                )
+            ).encode()
+        )
+    for key in (
+        "frame_start",
+        "frame_end",
+        "moved",
+        "anchored",
+        "scheduled_json",
+        "contacts_json",
+        "slots_json",
+        "tracks_json",
+        "colliders_json",
+    ):
+        digest.update(str(record.get(key)).encode())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _run_issue(run, run_id, scene):
     """会话里任一参与资产不在了, 物理修订号与会话记录不同, 或已不再保留这次会话的成果
 
     run 会话记录
     run_id 会话标识
-    返回 有变化为真
+    返回 首个不一致原因, 全部一致时返回空字符串
     """
+
     index = asset.roots_by_id()
     for asset_id, revision in run.get("assets", {}).items():
         roots = index.get(asset_id)
-        record = asset.physics_record(roots[0]) if roots else None
-        if record is None or record.get("rev") != revision:
-            return True
+        if not roots or len(roots) != 1:
+            return PARTNER_MESSAGE
+        record = asset.physics_record(roots[0])
+        if (
+            record is None
+            or record.get("rev") != revision
+            or physics_status(roots[0], scene).state != CURRENT
+        ):
+            return PARTNER_MESSAGE
         result = asset.sim_record(roots[0])
         if result is None or result.get("run") != run_id:
-            return True
-    return False
+            return PARTNER_MESSAGE
+        if run.get("bindings", {}).get(asset_id) != simulation_binding(roots[0], result):
+            return BINDING_DRIFT_MESSAGE
+    return ""
 
 
 def _run_status(run, run_id, scene):
@@ -194,8 +299,8 @@ def _run_status(run, run_id, scene):
     scene 场景
     返回 Status; 记录缺字段或驱动读不出来时判为已过期, 不让绘制期抛异常
     """
-    if _run_partners_changed(run, run_id):
-        return Status(OUTDATED, PARTNER_MESSAGE)
+    if issue := _run_issue(run, run_id, scene):
+        return Status(OUTDATED, issue)
     try:
         if run["drivers"] != drivers_signature(scene):
             return Status(OUTDATED, DRIVERS_MESSAGE)
@@ -208,6 +313,131 @@ def _run_status(run, run_id, scene):
     return Status(CURRENT)
 
 
+CHANNELS = {"location": 3, "rotation_quaternion": 4}
+
+
+def read_curves(piece):
+    """从物体实际绑定的动作槽批量读取通道, 供验收与骨架构建共用"""
+    from bpy_extras import anim_utils
+
+    data = piece.animation_data
+    if not data or not data.action or not data.action_slot:
+        return None
+    bag = anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
+    curves = {}
+    for curve in bag.fcurves if bag else ():
+        key = (curve.data_path, curve.array_index)
+        if curve.mute or curve.modifiers or key in curves:
+            return None
+        flat = array("f", [0]) * (2 * len(curve.keyframe_points))
+        curve.keyframe_points.foreach_get("co", flat)
+        curves[key] = flat
+    return curves
+
+
+def pose_digest(location, rotation):
+    """原始求解和关键帧都按 Blender 单精度表示, 等价四元数取同一符号"""
+    sign = 1 if max(rotation, key=abs) >= 0 else -1
+    values = array("f", (v or 0.0 for v in (*location, *(sign * q for q in rotation))))
+    return hashlib.blake2b(values, digest_size=16).hexdigest()
+
+
+def _track_issue(piece, action, expected, first, last):
+    data = piece.animation_data
+    if (
+        piece.parent
+        or piece.constraints
+        or (data and (data.drivers or any(not t.mute for t in data.nla_tracks)))
+    ):
+        return {"reason": "UNEXPECTED_TRANSFORM_SOURCE"}
+    if (
+        any(piece.delta_location)
+        or any(v != 1 for v in piece.delta_scale)
+        or any(piece.delta_rotation_euler)
+        or tuple(piece.delta_rotation_quaternion) != (1, 0, 0, 0)
+    ):
+        return {"reason": "UNEXPECTED_DELTA_TRANSFORM"}
+    if not expected["poses"]:
+        rest = asset.rest_matrix(piece)
+        if (
+            (data and data.action)
+            or rest is None
+            or any(
+                abs(a - b) > 1e-5
+                for x, y in zip(rest, piece.matrix_world, strict=True)
+                for a, b in zip(x, y, strict=True)
+            )
+        ):
+            return {"reason": "STATIC_DRIFT"}
+        return None
+    if (
+        not data
+        or data.action != action
+        or not data.action_slot
+        or data.action_slot.identifier != expected["slot"]
+        or piece.rotation_mode != "QUATERNION"
+    ):
+        return {"reason": "ACTION_SLOT_MISMATCH", "frame": first}
+    rest = asset.rest_matrix(piece)
+    if rest is None or (piece.scale - rest.decompose()[2]).length > 1e-5:
+        return {"reason": "SCALE_DRIFT"}
+    return _sample_issue(read_curves(piece), expected, first, last)
+
+
+def _sample_issue(curves, expected, first, last):
+    if not curves or len(curves) != 7:
+        return {"reason": "INVALID_CHANNELS"}
+    for path, width in CHANNELS.items():
+        for axis in range(width):
+            flat = curves.get((path, axis), ())
+            for i in range(last - first + 1):
+                if (
+                    2 * i + 1 >= len(flat)
+                    or flat[2 * i] != first + i
+                    or not math.isfinite(flat[2 * i + 1])
+                ):
+                    return {
+                        "reason": "INVALID_KEYFRAME",
+                        "frame": first + i,
+                        "channel": path,
+                        "axis": axis,
+                    }
+            if len(flat) != 2 * (last - first + 1):
+                return {"reason": "EXTRA_KEYFRAME", "frame": last + 1}
+    for i, frame in enumerate(range(first, last + 1)):
+        values = [
+            [curves[path, j][2 * i + 1] for j in range(width)] for path, width in CHANNELS.items()
+        ]
+        if pose_digest(*values) != expected["poses"][32 * i : 32 * i + 32]:
+            return {"reason": "POSE_MISMATCH", "frame": frame}
+    return None
+
+
+def keyframe_issues(root):
+    """以碎块路径查找写动作前的求解样本, 禁止从待验收动作反推期望值"""
+    record = asset.sim_record(root)
+    action = asset.sim_action(root)
+    if not record or not action:
+        return [{"reason": "NO_BAKE"}]
+    expected = _baseline(record, "tracks_json", dict)
+    pieces = asset.shards_of(root)
+    if len(expected) != len(pieces):
+        return [{"reason": "MISSING_TRACK_BASELINE"}]
+    issues = []
+    slots = set()
+    for piece in pieces:
+        row = expected.get(str(tuple(shards.path_of(piece))))
+        if row is None:
+            return [{"reason": "UNKNOWN_SHARD", "name": piece.name}]
+        if issue := _track_issue(piece, action, row, record["frame_start"], record["frame_end"]):
+            issues.append({"name": piece.name, **issue})
+        elif row["poses"]:
+            slots.add(row["slot"])
+    if len(slots) != record["moved"]:
+        issues.append({"reason": "TRACK_COUNT", "expected": record["moved"], "actual": len(slots)})
+    return issues
+
+
 def simulation_status(root, scene):
     """资产的模拟状态: 没有成果为未完成; 物理过期或重新应用, 会话输入变化时为已过期
 
@@ -218,12 +448,19 @@ def simulation_status(root, scene):
     record = asset.sim_record(root)
     if record is None or asset.sim_action(root) is None:
         return Status(NONE)
-    if physics_status(root).state != CURRENT:
+    if physics_status(root, scene).state != CURRENT:
         return Status(OUTDATED, PHYSICS_OUTDATED_MESSAGE)
     if asset.physics_record(root).get("rev") != record.get("physics_rev"):
         return Status(OUTDATED, PHYSICS_REAPPLIED_MESSAGE)
+    # 面板只核对槽位归属, 全帧对照留给构建与回读
+    slots = _baseline(record, "slots_json", dict)
+    for piece in asset.shards_of(root):
+        data = piece.animation_data
+        slot = data.action_slot.identifier if data and data.action and data.action_slot else ""
+        if slots.get(str(tuple(shards.path_of(piece)))) != slot:
+            return Status(OUTDATED, SLOT_DRIFT_MESSAGE)
     run = asset.runs(scene).get(record.get("run"))
-    if run is None:
+    if run is None or shards.asset_of(root) not in run.get("assets", {}):
         return Status(OUTDATED, RUN_MISSING_MESSAGE)
     return _run_status(run, record.get("run"), scene)
 

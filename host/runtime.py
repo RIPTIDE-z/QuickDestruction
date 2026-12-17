@@ -86,6 +86,18 @@ def launch(store, ref, blender):
 
 def _summary(store, ref, report, *, execution="succeeded"):
     facts = {k: v for k, v in report.items() if k != "evidence"}
+    # 运动是副本回放测量, 触发数来自烘焙记录, 二者不能相互代替
+    for key, detail in report.get("evidence", {}).items():
+        if key.split("/")[-1] == "playback" and isinstance(detail, dict) and "tracks" in detail:
+            facts.setdefault("playback", {})[key] = {
+                "moved": detail["moved"],
+                "contact_count": detail["contact_count"],
+                "first_move": min(
+                    (r["first_move"] for r in detail["tracks"] if r["first_move"] is not None),
+                    default=None,
+                ),
+                "track_hash": detail["track_hash"],
+            }
     ok = report["verification"] == "passed"
     return {
         **facts,
@@ -93,7 +105,9 @@ def _summary(store, ref, report, *, execution="succeeded"):
         "job_state": "succeeded" if ok else "failed",
         "execution": execution,
         "publication": "none",
-        "evidence_ref": store.put("evidence", {"job": ref}),
+        "evidence_ref": store.put(
+            "evidence", {"job": ref, "sha256": digest(store.root / ref / "evidence.json")}
+        ),
         "errors": [] if ok else [{"code": "VERIFICATION_FAILED", "retry": "inspect_first"}],
     }
 
@@ -249,7 +263,7 @@ def _export(store, ref, blender, plan):
     store.phase(ref, "running")
     folder = store.root / ref
     path, manifest = published(store, plan["arguments"]["artifact_ref"])
-    worker(
+    exported = worker(
         blender,
         folder / "compute",
         {
@@ -271,6 +285,7 @@ def _export(store, ref, blender, plan):
         folder / "verify",
         {
             "action": "readback",
+            "samples": exported["samples"],
             "files": plan["files"],
             "build_id": manifest["proof"]["plan"].get("build_id"),
         },
@@ -394,7 +409,9 @@ def _experiment(store, ref, blender, plan):
             "recommended": best.get("candidate_ref"),
             "trials": trials,
             "errors": [] if best else [{"code": "NO_ELIGIBLE_CANDIDATE"}],
-            "evidence_ref": store.put("evidence", {"job": ref}),
+            "evidence_ref": store.put(
+                "evidence", {"job": ref, "sha256": digest(store.root / ref / "evidence.json")}
+            ),
         },
     )
 
@@ -438,26 +455,49 @@ def _animation_files(folder, timeline):
     return {name: digest(folder / name) for name in expected}
 
 
-def _animation_report(store, ref, plan, rows, files, cameras):
+def _animation_report(store, ref, plan, rows, files, cameras, samples):
     """每个目标都需有一次唯一且内容一致的回读, 静止画面只提示不当作错误"""
     timeline = plan["timeline"]
     frames = {frame_file(row["frame"], row["view"]): row for row in rows}
     if len(rows) != len(files) or {k: r["sha256"] for k, r in frames.items()} != files:
         raise Fault("INCOMPLETE_ANIMATION", "Readback coverage or digest mismatch")
     failures = [r for r in rows if r["issues"]]
-    by_frame = {r["frame"]: r for r in rows}
+    by_frame = {r["frame"]: r for r in samples.values()}
+    if set(by_frame) != {r["frame"] for r in rows}:
+        raise Fault("INCOMPLETE_ANIMATION", "Frame measurements missing")
     if len(by_frame) != timeline["frames"] or len(rows) != timeline["images"]:
         raise Fault("INCOMPLETE_ANIMATION", "Expected every frame and angle")
-    skin_frames = sum(bool(row["skin"]) for row in by_frame.values())
+    # 切换前的原模型没有碎块映射, 单列为不可比, 不能由另一资产的成功覆盖
+    coverage = {
+        key: {"expected": 0, "checked": 0, "vertices": 0} for key in timeline.get("skin_first", {})
+    }
+    skin_frames = 0
+    for frame, row in by_frame.items():
+        for key, counts in coverage.items():
+            start = timeline["skin_first"][key]
+            if start is not None and frame < start:
+                continue
+            counts["expected"] += 1
+            matches = [r for r in row["skin"] if r["asset_ref"] == key and r["vertices"] > 0]
+            if len(matches) != 1:
+                raise Fault("INCOMPLETE_ANIMATION", f"Missing skin coverage for {key} at {frame}")
+            counts["checked"] += 1
+            counts["vertices"] += matches[0]["vertices"]
+        skin_frames += bool(coverage) and len(row["skin"]) == len(coverage)
     verdict = "failed" if failures else "passed"
-    save(store.root / ref / "evidence.json", {"frames": rows})
+    save(store.root / ref / "evidence.json", {"frames": rows, "samples": list(samples.values())})
     result = _summary(
         store,
         ref,
         {
             "timeline": timeline,
             "motion_frames": len(by_frame),
+            "contact_frames": [f for f, r in by_frame.items() if r["contacts"]]
+            if all(r["contacts"] is not None for r in by_frame.values())
+            else None,
             "skin_frames": skin_frames,
+            "skin_coverage": coverage,
+            "projection_scope": "combined_silhouette",
             "maximum_skin_error_bu": max(
                 (m["error_bu"] for row in by_frame.values() for m in row["skin"]), default=None
             ),
@@ -510,11 +550,11 @@ def _animation(store, ref, blender, plan):
         timeout=timeout,
     )
     result, frames = _animation_report(
-        store, ref, plan, proof["images"], files, rendered["cameras"]
+        store, ref, plan, proof["images"], files, rendered["cameras"], proof["samples"]
     )
     if result["verification"] != "passed":
         # 失败帧只能按已校验的帧号取作诊断, 不创建可用的交付目录
-        save(folder / "diagnostics.json", frames)
+        save(folder / "diagnostics.json", {"frames": frames, "samples": proof["samples"]})
         result["diagnostic_hash"] = digest(folder / "diagnostics.json")
         store.finish(ref, result)
         return
@@ -538,8 +578,12 @@ def _animation(store, ref, blender, plan):
             row["motion"]["shards"],
             row["motion"]["max_distance_bu"],
             max((m["error_bu"] for m in row["skin"]), default=None),
+            [sum(c["kind"] == kind for c in row["contacts"]) for kind in ("direct", "wave")]
+            if row["contacts"] is not None
+            else None,
+            len(row["scheduled"]) if row["scheduled"] is not None else None,
         ]
-        for row in frames.values()
+        for row in proof["samples"].values()
     }
     (staged / "index.html").write_text(
         template.replace("/*TIMELINE*/", encode({**timeline, "metrics": metrics})), encoding="utf-8"
@@ -550,6 +594,7 @@ def _animation(store, ref, blender, plan):
         staged / "manifest.json",
         {
             "frames": frames,
+            "samples": proof["samples"],
             "result": result,
             "input_hash": plan["input"]["hash"],
             "build_id": plan["build_id"],

@@ -4,11 +4,12 @@
 记录累计质心原点平移向量 (_qd_origin_shift), 使移除物理时能无损还原网格原点与物体矩阵
 """
 
+import json
 from dataclasses import dataclass
 
 from mathutils import Matrix, Vector
 
-from ....common import asset, rigidbody
+from ....common import asset, rigidbody, status
 from ....common import shards as shard_marks
 from ....common.blender_context import mesh_edit, vertex_coordinates
 from ....common.geometry import convex_hull_volume, is_not_closed, vertex_mean, volume_centroid
@@ -179,7 +180,7 @@ def _restore_recipe(root, previous):
         asset.set_recipe(root, STAGE_PHYSICS, previous)
 
 
-def _record(root, shards, values, tx, summary):
+def _record(root, shards, values, tx, summary, world):
     """写入资产的物理生效记录与阶段配方, 修订号在上一次的基础上加一"""
     previous = asset.physics_record(root)
     previous_recipe = asset.recipe_of(root, STAGE_PHYSICS)
@@ -187,6 +188,8 @@ def _record(root, shards, values, tx, summary):
     record = dict(recipe)
     record["rev"] = asset.next_physics_rev(root)
     record["shards"] = len(shards)
+    record["membership_json"] = json.dumps([rigidbody.in_world(world, o) for o in shards])
+    record["bodies_json"] = json.dumps([status.body_signature(o) for o in shards])
     record["mass"], record["open_meshes"] = summary
     if previous is None:
         tx.mutations.add(lambda r=root: asset.clear_physics_record(r))
@@ -219,7 +222,7 @@ def _apply_asset(context, world, root, shards, values, tx, tally):
         tally.degenerate += degenerate
         mass_total += mass
         open_total += not closed
-    _record(root, shards, values, tx, (mass_total, open_total))
+    _record(root, shards, values, tx, (mass_total, open_total), world)
 
 
 def apply(context, roots, values):

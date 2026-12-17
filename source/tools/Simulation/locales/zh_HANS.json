@@ -22,6 +22,8 @@
     "Apply physics before simulating": "请先应用物理再模拟",
     "Apply physics to \"{name}\" first": "请先为“{name}”应用物理",
     "End Frame must be after Start Frame": "结束帧必须晚于起始帧",
+    "Empty evaluated collider: {name} at frame {frame}": "第 {frame} 帧的碰撞体 {name} 求值后为空",
+    "Collider topology changed: {name} at frame {frame}": "第 {frame} 帧的碰撞体 {name} 拓扑发生变化",
     "Scene range: {start} to {end}": "当前场景帧范围：{start} 到 {end}",
     "Shard \"{name}\" has its own animation; clear it before simulating": "碎块“{name}”带有自己的动画，请先清除再模拟",
     "Status": "状态",

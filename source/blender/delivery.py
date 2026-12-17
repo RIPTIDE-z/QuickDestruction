@@ -1,12 +1,17 @@
 """FBX 的独立生产和回读, 不修改已交付的模型"""
 
+import math
+
 import bpy
 
 from ..common import asset
+from ..common.blender_context import evaluated_mesh
+from ..common.transaction import MutationLog
 from ..framework.pipeline import stage_spec
 from ..tools.GameExport.api import export_fbx
 from ..tools.GameExport.constants import ANIM_RANGE_FULL
 from ..tools.GameExport.core import fbx
+from ..tools.GameExport.errors import ExportError
 
 
 def _hierarchy(armature):
@@ -29,11 +34,78 @@ def describe(root, args, folder, stem):
     for take in fbx.takes(root, values):
         files[take.path.name] = {
             "bones": _hierarchy(take.armature),
+            "sample_frames": [
+                f - take.shift
+                for f in (
+                    range(take.frames[0], take.frames[1] + 1)
+                    if args.get("all_frames")
+                    else sorted({*take.frames, sum(take.frames) // 2})
+                )
+            ],
             "frames": [f - take.shift for f in take.frames],
         }
     if args["final_pose"]:
         files[fbx.final_pose_path(root, values).name] = {"bones": {}, "frames": []}
     return config, files
+
+
+def _sample(context, rig, meshes, frame):
+    """用世界空间骨骼形变矩阵和实际蒙皮边界对照导入前后的姿态"""
+    context.scene.frame_set(frame)
+    graph = context.evaluated_depsgraph_get()
+    evaluated = rig.evaluated_get(graph)
+    world = evaluated.matrix_world
+    inverse = world.inverted()
+    sample = []
+    for bone in sorted(evaluated.pose.bones, key=lambda b: b.name):
+        deform = world @ bone.matrix @ bone.bone.matrix_local.inverted() @ inverse
+        sample.extend(v for row in deform for v in row)
+    low = [math.inf] * 3
+    high = [-math.inf] * 3
+    for obj in meshes:
+        with evaluated_mesh(obj, graph) as (current, mesh):
+            for vertex in mesh.vertices:
+                for axis, value in enumerate(current.matrix_world @ vertex.co):
+                    low[axis] = min(low[axis], value)
+                    high[axis] = max(high[axis], value)
+    return sample + low + high
+
+
+def _samples(context, root, config, files):
+    values = stage_spec("export").schema.resolve(config)
+    _, meshes = fbx.export_objects(root)
+    result = {}
+    for take in fbx.takes(root, values):
+        log = MutationLog()
+        original = context.scene.frame_current
+        try:
+            if take.action is not None:
+                fbx._use_action(take.armature, take.action, log)
+            members = [m for m in meshes if m.parent == take.armature]
+            result[take.path.name] = {
+                str(f): _sample(context, take.armature, members, f + take.shift)
+                for f in files[take.path.name]["sample_frames"]
+            }
+        finally:
+            log.undo()
+            context.scene.frame_set(original)
+    return result
+
+
+def _coverage(action, frames):
+    """导出设置禁用精简, 所有实际动画通道必须逐整数帧完整"""
+    if not action:
+        return not frames
+    curves = fbx._action_curves(action)
+    first, last = frames
+    return bool(curves) and all(
+        len(c.keyframe_points) == last - first + 1
+        and all(
+            abs(p.co.x - first - i) < 1e-4 and math.isfinite(p.co.y)
+            for i, p in enumerate(c.keyframe_points)
+        )
+        for c in curves
+    )
 
 
 def export(context, request, folder):
@@ -49,10 +121,22 @@ def export(context, request, folder):
             raise ValueError("Duplicate FBX name")
         configs.append(config)
         files.update(planned)
+    # 限制跨进程传输的浮点样本数量, 预算不足时不静默降低覆盖
+    if (
+        sum(
+            (16 * len(row["bones"]) + 6) * len(row.get("sample_frames", ()))
+            for row in files.values()
+        )
+        > 2000000
+    ):
+        raise ExportError("FBX pose comparison exceeds the sample budget")
     if request["action"] == "export_plan":
         return {"files": files}
     if files != request["files"]:
         raise ValueError("Export targets changed")
+    samples = {}
+    for root, config in zip(roots, configs, strict=True):
+        samples.update(_samples(context, root, config, files))
     paths = [
         path
         for root, config in zip(roots, configs, strict=True)
@@ -60,7 +144,7 @@ def export(context, request, folder):
     ]
     if sorted(p.name for p in paths) != sorted(files):
         raise ValueError("Unexpected export file set")
-    return {"files": files}
+    return {"files": files, "samples": samples}
 
 
 def readback(request, folder):
@@ -75,8 +159,20 @@ def readback(request, folder):
         hierarchy = _hierarchy(rigs[0]) if rigs else {}
         action = rigs[0].animation_data.action if rigs and rigs[0].animation_data else None
         frames = [round(f) for f in action.frame_range] if action else []
+        complete = _coverage(action, frames)
+        samples = request["samples"].get(name, {})
+        error = None
+        if samples and rigs and hierarchy == expected["bones"] and meshes:
+            error = max(
+                abs(a - b)
+                for f, values in samples.items()
+                for a, b in zip(values, _sample(bpy.context, rigs[0], meshes, int(f)), strict=True)
+            )
         valid = (
-            "FINISHED" in outcome
+            complete
+            and sorted(map(int, samples)) == expected.get("sample_frames", [])
+            and (not expected["bones"] or (error is not None and error <= 0.001))
+            and "FINISHED" in outcome
             and bool(meshes)
             and all(m.data.polygons for m in meshes)
             and len(rigs) == int(bool(expected["bones"]))
@@ -92,6 +188,9 @@ def readback(request, folder):
                 "frames": frames,
                 "expected_frames": expected["frames"],
                 "valid": valid,
+                "keyframes_complete": complete,
+                "sample_frames": sorted(map(int, samples)),
+                "max_component_error": error,
             }
         )
     ok = bool(observations) and all(r["valid"] for r in observations)

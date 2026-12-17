@@ -7,6 +7,7 @@
     - tx.retire    提交成功后安全删除临时动作, 过期飞行动作, 旧成果动作与旧绑定
 """
 
+import json
 import traceback
 import uuid
 from dataclasses import dataclass, replace
@@ -16,7 +17,7 @@ from typing import NamedTuple
 import bpy
 from mathutils import Vector
 
-from ....common import asset, impulse, rigidbody, shards
+from ....common import asset, impulse, rigidbody, shards, status
 from ....common.shards import STATIC_EPSILON
 from ....common.transaction import StageTransaction
 from ....framework.pipeline import STAGE_SIMULATION
@@ -150,8 +151,10 @@ def _prepare(context, session, tx, *, has_colliders=False):
     ordered = [
         participant.shard for participant in session.participants if not _excluded(participant)
     ]
-    rigidbody.link(session.world, ordered)
-    tx.scratch.add(lambda: rigidbody.unlink(session.world, ordered))
+    # 只撤回本次临时链接, 保留会话前已在世界中的成员
+    added = [o for o in ordered if not rigidbody.in_world(session.world, o)]
+    tx.scratch.add(lambda: rigidbody.unlink(session.world, added))
+    rigidbody.link(session.world, added)
     if has_colliders:
         collider.prepare_bodies(context, session, tx.scratch)
     return pending
@@ -209,11 +212,24 @@ def _apply_collider_frame(context, session, tracker, first_frames, frame):
         tracker.mark_triggered(participant)
     triggered = tracker.step(frame, context.evaluated_depsgraph_get())
     # 先将本帧所有新触发的碎块全部从静止墙中释放, 避免同帧起飞的邻块互相误挡
-    for participant, _event, _is_direct in triggered:
+    for participant, *_ in triggered:
         session.walls.release(participant, frame)
-    for participant, event, is_direct in triggered:
+    for participant, event, is_direct, name, point, origin_frame in triggered:
         matrix = participant.shard.matrix_world
         event = collider.safe_handoff_event(session.walls, participant, matrix, event, is_direct)
+        # 记录安全约束之后实际交给求解器的速度, 与后续实测位移分开
+        tracker.events.setdefault(participant.asset_id, []).append(
+            {
+                "driver": name,
+                "frame": frame,
+                "contact_frame": origin_frame,
+                "point": point,
+                "kind": "direct" if is_direct else "wave",
+                "path": shards.path_of(participant.shard),
+                "velocity": tuple(event.velocity),
+                "spin": tuple(event.spin),
+            }
+        )
         location, rotation, _scale = matrix.decompose()
         keys.key_handoff(participant.curves, frame, location, rotation, event, session.dt)
     return len(triggered)
@@ -278,16 +294,24 @@ def _write_results(session, samples, ledger):
         finals[asset_id] = action
     frames = list(range(session.frame_start, session.frame_end + 1))
     moved = dict.fromkeys(finals, 0)
+    expected = {key: {} for key in finals}
     for participant in session.participants:
         shard = participant.shard
         track = samples.get(shard.name)
+        row = {"poses": "", "slot": ""}
+        expected[participant.asset_id][str(tuple(shards.path_of(shard)))] = row
         if track is not None and _moved(track):
+            # 先保存求解样本的指纹, 再写曲线, 避免把错误的写入当作基线
+            row["poses"] = "".join(
+                status.pose_digest(loc, rot) for loc, rot in zip(*track, strict=True)
+            )
             keys.write_track(shard, finals[participant.asset_id], frames, *track)
+            row["slot"] = shard.animation_data.action_slot.identifier
             moved[participant.asset_id] += 1
             continue
         shard.animation_data_create().action = None
         shard.matrix_world = participant.rest
-    return finals, moved
+    return finals, moved, expected
 
 
 def _restore_sim_recipe(root, previous):
@@ -327,11 +351,24 @@ def _anchored_ordinals(session):
     return ordinals
 
 
-def _write_commit(session, finals, moved, values, mutations):
+def _write_commit(session, finals, moved, values, mutations, tracker, expected):
     """写入会话与资产的模拟记录及配方, 让各资产指向新成果动作"""
     _remember_records(session, mutations)
     run_id = uuid.uuid4().hex
     anchored = _anchored_ordinals(session)
+    # 保留同帧合并前的来源供排查, 计划事件并不保证运动
+    scheduled = {}
+    for item in session.participants:
+        for frame, name, role in item.plan.scheduled:
+            if frame <= session.frame_end:
+                scheduled.setdefault(item.asset_id, []).append(
+                    {
+                        "path": shards.path_of(item.shard),
+                        "frame": frame,
+                        "driver": name,
+                        "role": role,
+                    }
+                )
     recipe = {key: getattr(values, key) for key in SCHEMA.specs}
     revisions = {}
     for root in session.roots:
@@ -342,15 +379,32 @@ def _write_commit(session, finals, moved, values, mutations):
         old_actions.append((asset.sim_action(root), asset_id))
         record = {
             "run": run_id,
+            "tracks_json": json.dumps(expected[asset_id], separators=(",", ":")),
+            "slots_json": json.dumps({k: r["slot"] for k, r in expected[asset_id].items()}),
+            "colliders_json": json.dumps(tracker.samples),
             "physics_rev": revisions[asset_id],
             "frame_start": session.frame_start,
             "frame_end": session.frame_end,
             "moved": moved[asset_id],
             "anchored": anchored[asset_id],
+            "scheduled_json": json.dumps(
+                scheduled.get(asset_id, []), separators=(",", ":"), ensure_ascii=False
+            ),
+            "contacts_json": json.dumps(
+                tracker.events.get(asset_id, []), allow_nan=False, separators=(",", ":")
+            ),
         }
         asset.set_sim_result(root, record, finals[asset_id])
         asset.set_recipe(root, STAGE_SIMULATION, recipe)
-    run = {"assets": revisions, **session.signatures, "settings": session.settings}
+    bindings = {
+        shards.asset_of(r): status.simulation_binding(r, asset.sim_record(r)) for r in session.roots
+    }
+    run = {
+        "assets": revisions,
+        "bindings": bindings,
+        **session.signatures,
+        "settings": session.settings,
+    }
     asset.add_run(session.scene, run_id, run)
     return run_id, old_actions
 
@@ -388,9 +442,11 @@ def bake_steps(context, roots, values):
         tx.scratch.add(lambda: session.scene.frame_set(original_frame))
         pending = _prepare(context, session, tx, has_colliders=has_colliders)
         samples, rehandoffs = yield from _run(context, session, tracker)
-        finals, moved = _write_results(session, samples, tx.ledger)
+        finals, moved, expected = _write_results(session, samples, tx.ledger)
         flights = flight.write(session, tx.ledger, tx.mutations)
-        run_id, old_actions = _write_commit(session, finals, moved, values, tx.mutations)
+        run_id, old_actions = _write_commit(
+            session, finals, moved, values, tx.mutations, tracker, expected
+        )
         _schedule_retirements(tx, session, finals, pending, flights, old_actions)
         tx.commit()
     frames = session.frame_end - session.frame_start + 1

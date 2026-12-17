@@ -38,6 +38,7 @@ small{color:#94a3ba;font-size:12px}
 <div id="stats" style="font-variant-numeric:tabular-nums;color:#aec1d7;margin:10px 0"></div>
 <footer>
 <div class="controls"><button id="prev" aria-label="上一帧">◀</button><button id="play">播放</button><button id="next" aria-label="下一帧">▶</button></div>
+<button id="jump" hidden>下一次触发</button>
 <input id="seek" type="range" step="1" aria-label="帧号">
 <select id="speed" aria-label="回放速度"><option value=".25">0.25×</option><option value=".5" selected>0.5×</option><option value="1">1×</option><option value="2">2×</option></select>
 <small>← → 逐帧 · 空格播放 · 点击放大</small>
@@ -73,9 +74,12 @@ async function show(n){
     if(token!==version)return;
     images.forEach((img,i)=>{const old=panels[i].querySelector('img');old?old.replaceWith(img):panels[i].append(img)});
     $('counter').textContent='帧 '+frame+' / '+data.end;
-    const [moved,total,distance,error]=data.metrics[frame];
+    const [moved,total,distance,error,hits,scheduled]=data.metrics[frame];
     $('stats').textContent='偏离静止姿态 '+moved+' / '+total+' 块　最大位移 '+distance.toFixed(4)+' BU'
-     +(error===null?'':'　蒙皮最大误差 '+error.toExponential(2)+' BU');
+     +(error===null?'':'　蒙皮最大误差 '+error.toExponential(2)+' BU')
+     +(data.include_colliders?'　橙红色为碰撞体':'')
+     +(hits===null?'　碰撞记录不可用':'　直接撞击 '+hits[0]+' 块 · 扩散 '+hits[1]+' 块')
+     +(scheduled?'　预设事件 '+scheduled+' 次':'');
     $('error').textContent='';
     if(playing)timer=setTimeout(()=>show(frame===data.end?data.start:frame+1),
       Math.max(0,1000/(data.fps*Number($('speed').value))-(performance.now()-started)));
@@ -84,6 +88,12 @@ async function show(n){
     pause();$('error').textContent='第 '+frame+' 帧读取失败，请检查同目录 PNG';
   }
 }
+const events=Object.keys(data.metrics).map(Number).filter(n=>{
+  const [, , , ,hits,planned]=data.metrics[n];
+  return planned>0 || (hits && hits[0]+hits[1]>0);
+}).sort((a,b)=>a-b);
+$('jump').hidden=!events.length;
+$('jump').onclick=()=>{pause();show(events.find(n=>n>frame)??events[0])};
 function step(delta){pause();show(frame+delta)}
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
 $('seek').oninput=e=>{pause();show(Number(e.target.value))};

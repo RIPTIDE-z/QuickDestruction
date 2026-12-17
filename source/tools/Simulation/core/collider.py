@@ -2,7 +2,7 @@
 
 使用方式:
     1. prepare_bodies 在烘焙会话开始前将开启 physical_collision 的碰撞体临时作为动画被动刚体加入刚体世界
-    2. ColliderTracker 在 _run 逐帧推进中调用 step(frame, depsgraph), 返回当前帧需要交接的 [(participant, event), ...]
+    2. ColliderTracker 在 _run 逐帧推进中调用 step(frame, depsgraph), 返回当前帧需要交接的 交接记录列表
     3. 触碰任意碎块前, 全部冻结碎块保持 kinematic=True 纹丝不动; 直接碰到的碎块按碰撞体局部速度立刻飞出,
        周边扩散半径内的碎块按 wave_speed 延迟向外波纹解冻
 """
@@ -10,6 +10,7 @@
 import math
 import random
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
@@ -17,6 +18,7 @@ from mathutils.bvhtree import BVHTree
 from ....common import drivers, impulse, rigidbody, shards
 from ....common.blender_context import evaluated_mesh, mesh_edit, vertex_coordinates
 from ....common.geometry import is_not_closed, point_inside
+from ..errors import SimulationError
 
 # 连续扫掠单帧最多切分的子步数, 防止高速穿过薄玻璃时漏判接触同时控制耗时上限
 MAX_SWEEP_SUBSTEPS = 8
@@ -112,16 +114,21 @@ def prepare_bodies(context, session, scratch):
         scratch.set(body, "collision_margin", min(max(item.contact_margin, 0.005), 0.04))
 
 
-def _world_mesh_data(obj, depsgraph, *, check_closed=False):
+def _world_mesh_data(obj, depsgraph, samples, *, check_closed=False):
     """取出物体在当前帧求值后的世界顶点, 面索引列表, 质心与可选封闭性判定"""
     with evaluated_mesh(obj, depsgraph) as (evaluated, mesh):
         if mesh is None or not mesh.vertices or not mesh.polygons:
-            return None, None, None, False
+            raise SimulationError(
+                "Empty evaluated collider: {name} at frame {frame}",
+                name=obj.name,
+                frame=depsgraph.scene.frame_current,
+            )
         closed = False
         if check_closed:
             with mesh_edit(mesh) as bm:
                 closed = not is_not_closed(bm)
         matrix = evaluated.matrix_world
+        samples.setdefault(obj.name, []).append(drivers.collider_sample(mesh, matrix))
         flat = vertex_coordinates(mesh)
         verts = [matrix @ Vector(flat[idx : idx + 3]) for idx in range(0, len(flat), 3)]
         polygons = [tuple(poly.vertices) for poly in mesh.polygons]
@@ -212,13 +219,8 @@ def _first_hit(proxy, trees, margin, step_eps, *, closed=True):
 
 
 def _local_velocity(state, curr_verts, curr_polygons, curr_center, face_index, dt):
-    """计算碰撞体在接触面处的瞬时世界速度; 拓扑变动时回退为质心平均速度"""
-    if (
-        state.prev_verts is not None
-        and len(state.prev_verts) == len(curr_verts)
-        and face_index is not None
-        and face_index < len(curr_polygons)
-    ):
+    """连续两帧的拓扑已经核对, 无接触面索引时使用质心速度"""
+    if face_index is not None and 0 <= face_index < len(curr_polygons):
         indices = curr_polygons[face_index]
         if indices:
             disp = sum((curr_verts[i] - state.prev_verts[i] for i in indices), Vector()) / len(
@@ -313,6 +315,17 @@ def safe_handoff_event(walls, participant, matrix, event, is_direct):
     return limited
 
 
+class Handoff(NamedTuple):
+    """交给安全约束前的原始事件及接触来源"""
+
+    participant: object
+    event: object
+    direct: bool
+    driver: str
+    point: tuple
+    contact_frame: int
+
+
 class ColliderTracker:
     """烘焙会话期间的碰撞体在线接触与中心波前扩散跟踪器"""
 
@@ -322,7 +335,7 @@ class ColliderTracker:
         session 模拟会话
         """
         self.dt = session.dt
-        self.frame_start = session.frame_start
+        self.samples = {}
         self._colliders = []
         for snap in collider_snapshots(session.snapshots):
             obj = session.scene.objects.get(snap.name)
@@ -336,6 +349,8 @@ class ColliderTracker:
         self._triggered = set()
         # 波前排期: id(participant) -> (目标帧, Event)
         self._pending = {}
+        # 只记录实际交接的事件, 未到期或被直接接触抢先的波前不算命中
+        self.events = {}
         if not self.active:
             return
         for participant in session.participants:
@@ -356,9 +371,6 @@ class ColliderTracker:
     def _sweep_trees(self, state, curr_verts, curr_polygons):
         """构造当前帧 (以及高速运动时的扫掠子步) 的碰撞体世界 BVH 树列表"""
         margin = state.snapshot.contact_margin
-        if state.prev_verts is None or len(state.prev_verts) != len(curr_verts):
-            low, high = _bounds(curr_verts, margin)
-            return low, high, [BVHTree.FromPolygons(curr_verts, curr_polygons)]
         max_move = max(
             ((c - p).length for c, p in zip(curr_verts, state.prev_verts, strict=True)),
             default=0.0,
@@ -402,7 +414,7 @@ class ColliderTracker:
             existing = self._pending.get(pid)
             # 多个触碰点同时扩散时, 每块碎块取最早到达的波前
             if existing is None or target_frame < existing[0]:
-                self._pending[pid] = (target_frame, event)
+                self._pending[pid] = (target_frame, event, driver.name, tuple(hit_point), frame)
 
     def prime(self, depsgraph):
         """在起始帧之前预采样上一帧 (frame_start - 1) 的碰撞体几何, 使第 0 帧即可触发接触与扩散
@@ -413,11 +425,10 @@ class ColliderTracker:
             return
         for state in self._colliders:
             verts, polygons, center, closed = _world_mesh_data(
-                state.obj, depsgraph, check_closed=True
+                state.obj, depsgraph, self.samples, check_closed=True
             )
             state.closed = closed
-            if verts is not None:
-                state.prev_verts, state.prev_polygons, state.prev_center = verts, polygons, center
+            state.prev_verts, state.prev_polygons, state.prev_center = verts, polygons, center
 
     def sync_collisions(self, frame):
         """在求值 frame 帧前同步各碰撞体的 Bullet 碰撞层: 超过 collision_end_frame 后关闭真实碰撞
@@ -444,23 +455,21 @@ class ColliderTracker:
             state.collision_disabled = True
 
     def _detect_collider(self, state, frame, depsgraph):
-        """对单个碰撞体执行当前帧扫掠接触检测并排期中心波前, 返回直接命中的 [(participant, Event, bool), ...]"""
+        """对单个碰撞体执行当前帧扫掠接触检测并排期中心波前, 返回直接命中的 交接记录列表"""
         # 超过碰撞结束帧后不再产生新的直接撞击触发, 仅让此前已排期的波前自由释放
         end_frame = state.snapshot.collision_end_frame
         if end_frame >= 0 and frame > end_frame:
             return []
-        need_closed = state.closed is None
-        verts, polygons, center, closed = _world_mesh_data(
-            state.obj, depsgraph, check_closed=need_closed
+        verts, polygons, center, _closed = _world_mesh_data(
+            state.obj, depsgraph, self.samples, check_closed=False
         )
-        if verts is None:
-            return []
-        if need_closed:
-            state.closed = closed
-        # 尚未预采样上一帧时只记录初始位姿供下一帧求速度
-        if state.prev_verts is None:
-            state.prev_verts, state.prev_polygons, state.prev_center = verts, polygons, center
-            return []
+        # 点数相同仍可能重排面索引, 无法证明对应关系时拒绝生成伪扫掠
+        if len(verts) != len(state.prev_verts) or polygons != state.prev_polygons:
+            raise SimulationError(
+                "Collider topology changed: {name} at frame {frame}",
+                name=state.obj.name,
+                frame=frame,
+            )
         sweep_low, sweep_high, trees = self._sweep_trees(state, verts, polygons)
         driver = state.snapshot
         step_eps = max((sweep_high - sweep_low).length * 1e-5, 1e-6)
@@ -482,7 +491,9 @@ class ColliderTracker:
             event = _direct_event(driver, proxy, velocity, center, reference, frame)
             self._triggered.add(pid)
             self._pending.pop(pid, None)
-            ready.append((proxy.participant, event, True))
+            ready.append(
+                Handoff(proxy.participant, event, True, driver.name, tuple(hit_point), frame)
+            )
             direct_hits.append((proxy, hit_point, velocity))
         # 先把本帧全部直接命中的碎块标为已触发, 再为未直接命中的周边碎块排波前
         for proxy, hit_point, velocity in direct_hits:
@@ -494,22 +505,22 @@ class ColliderTracker:
         """取出所有到达或早于 frame 帧的扩散波前事件"""
         if not self._pending:
             return []
-        due = [pid for pid, (target, _event) in self._pending.items() if target <= frame]
+        due = [pid for pid, (target, *_) in self._pending.items() if target <= frame]
         ready = []
         for pid in due:
-            _target, event = self._pending.pop(pid)
+            _target, event, name, point, origin_frame = self._pending.pop(pid)
             proxy = self._by_id.get(pid)
             if pid not in self._triggered and proxy is not None:
                 self._triggered.add(pid)
-                ready.append((proxy.participant, event, False))
+                ready.append(Handoff(proxy.participant, event, False, name, point, origin_frame))
         return ready
 
     def step(self, frame, depsgraph):
-        """推进到 frame 帧后的碰撞检测与波前派发, 返回本帧应立刻交接的 [(participant, Event), ...]
+        """推进到 frame 帧后的碰撞检测与波前派发, 返回本帧应立刻交接的 交接记录列表
 
         frame 当前帧号
         depsgraph 已求值至 frame 帧的依赖图
-        返回 [(participant, impulse.Event), ...]
+        返回参与者、事件、直接命中标记、驱动名、接触点和接触帧
         """
         if not self.active:
             return []

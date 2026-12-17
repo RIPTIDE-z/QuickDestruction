@@ -7,10 +7,13 @@
 """
 
 import hashlib
+import json
 import math
+from array import array
 from dataclasses import astuple, dataclass
 from itertools import pairwise
 
+from ..domain.intent import ROLE_FIELDS as ROLE_FIELDS
 from .errors import DomainError
 from .schema import Schema
 
@@ -53,50 +56,6 @@ DEGENERATE_DETERMINANT = 1.0e-9
 class DriverError(DomainError):
     """驱动的变换或参数无法使用 - 消息按驱动上下文翻译"""
 
-
-# 每种角色在界面上显示的字段, 按用途分组, 组与组之间留空; 与角色无关的字段不显示
-# 分组依次是: 时间, 强度与衰减, 方向, 自转与随机; 弹道与区域各有自己的分组
-ROLE_FIELDS = {
-    EXPLOSION: (
-        ("frame", "wave_speed"),
-        ("speed", "falloff", "core_ratio", "mass_response"),
-        ("spread", "lift"),
-        ("max_spin", "seed"),
-    ),
-    PUSH: (
-        ("frame", "wave_speed"),
-        ("speed", "falloff", "core_ratio", "mass_response"),
-        ("spread", "front_only"),
-        ("max_spin", "seed"),
-    ),
-    VORTEX: (
-        ("frame", "wave_speed"),
-        ("speed", "falloff", "core_ratio", "mass_response"),
-        ("inward", "rise", "spread"),
-        ("max_spin", "seed"),
-    ),
-    CURVE_FLOW: (
-        ("frame", "wave_speed"),
-        ("speed", "falloff", "core_ratio", "mass_response"),
-        ("tube_radius", "attraction", "spread"),
-        ("max_spin", "seed"),
-    ),
-    PROJECTILE: (
-        ("frame", "bullet_speed", "penetration"),
-        ("entry_radius", "entry_speed"),
-        ("channel_radius", "channel_speed"),
-        ("exit_radius", "exit_speed", "exit_spread"),
-        ("spread", "falloff", "core_ratio", "mass_response"),
-        ("max_spin", "seed"),
-    ),
-    COLLIDER: (
-        ("impact_scale", "contact_margin", "physical_collision", "collision_end_frame"),
-        ("spread_radius", "wave_speed", "speed"),
-        ("falloff", "core_ratio", "mass_response"),
-        ("spread", "max_spin", "seed"),
-    ),
-    ZONE: (("zone_action",),),
-}
 
 # 驱动参数规格: 字段名 -> (bpy.props 的类型名, 该类型的关键字参数)
 DRIVER_SPECS = {
@@ -771,8 +730,22 @@ def _action_digest_parts(action, slot):
     if bag is None:
         return parts
     for curve in sorted(bag.fcurves, key=lambda c: (c.data_path, c.array_index)):
-        pts = ",".join(f"{quantize(p.co[0])}:{quantize(p.co[1])}" for p in curve.keyframe_points)
-        parts.append(f"fc:{curve.data_path}[{curve.array_index}]={pts}")
+        pts = [
+            (
+                tuple(p.co),
+                p.interpolation,
+                p.easing,
+                tuple(p.handle_left),
+                tuple(p.handle_right),
+                p.amplitude,
+                p.back,
+                p.period,
+            )
+            for p in curve.keyframe_points
+        ]
+        parts.append(
+            f"fc:{curve.data_path}[{curve.array_index}]={curve.mute}:{curve.extrapolation}:{pts}"
+        )
     return parts
 
 
@@ -810,6 +783,48 @@ def _object_anim_parts(obj):
     return parts
 
 
+def collider_sample(mesh, matrix):
+    """同一次求值的局部几何和世界矩阵共同确定碰撞输入"""
+    from .geometry import geometry_digest
+
+    digest = hashlib.sha256(geometry_digest(mesh, shape_only=True).encode())
+    digest.update(array("f", (v for row in matrix for v in row)))
+    return digest.hexdigest()
+
+
+def collider_issues(context, record):
+    """包括起点前一帧和审阅片段之前的历史, 只在显式验收时切帧"""
+    from .blender_context import evaluated_mesh
+
+    scene = context.scene
+    active = {o.name: o for o in driver_objects(scene) if role_of(o) == COLLIDER}
+    expected = json.loads(record.get("colliders_json", "{}"))
+    if active.keys() != expected.keys():
+        return [{"reason": "COLLIDER_COVERAGE"}]
+    if not active:
+        return []
+    old = (scene.frame_current, scene.frame_subframe)
+    first = record["frame_start"] - 1
+    try:
+        for i, frame in enumerate(range(first, record["frame_end"] + 1)):
+            for name, obj in active.items():
+                cutoff = getattr(obj, ATTRIBUTE).collision_end_frame
+                if i and 0 <= cutoff < frame:
+                    continue
+                if scene.frame_current != frame or scene.frame_subframe:
+                    scene.frame_set(frame)
+                with evaluated_mesh(obj, context.evaluated_depsgraph_get()) as (evaluated, mesh):
+                    if (
+                        not mesh
+                        or i >= len(expected[name])
+                        or collider_sample(mesh, evaluated.matrix_world) != expected[name][i]
+                    ):
+                        return [{"reason": "COLLIDER_INPUT_CHANGED", "name": name, "frame": frame}]
+    finally:
+        scene.frame_set(old[0], subframe=old[1])
+    return []
+
+
 def _animation_digest(obj):
     """碰撞体网格的轻量只读动画与拓扑摘要: K 帧变动时让模拟过期, 不切换帧号以确保绘制期安全
 
@@ -820,7 +835,9 @@ def _animation_digest(obj):
     parts = []
     mesh = obj.data
     if mesh is not None and hasattr(mesh, "vertices"):
-        parts.append(f"mesh:{len(mesh.vertices)}:{len(mesh.polygons)}")
+        from .geometry import geometry_digest
+
+        parts.append(geometry_digest(mesh, shape_only=True))
     parts.extend(f"mod:{mod.type}:{mod.show_viewport}" for mod in obj.modifiers)
     current = obj
     while current is not None:

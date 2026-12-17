@@ -15,10 +15,10 @@ from typing import NamedTuple
 
 import bpy
 
-from ....blender.observations import keyframe_issues
 from ....common import asset, shards
+from ....common.drivers import collider_issues
 from ....common.names import material_names
-from ....common.status import CURRENT, simulation_status
+from ....common.status import CURRENT, keyframe_issues, simulation_status
 from ....common.transaction import StageTransaction
 from ....common.translate import tr_report
 from ....framework.pipeline import STAGE_RIG
@@ -490,6 +490,8 @@ def _build_one(context, root, values, tracker, log):
     started = perf_counter()
     scene = context.scene
     # 模拟成果必须是当前的: 过期的成果动画与碎块现状对不上
+    if issues := collider_issues(context, asset.sim_record(root) or {}):
+        raise RigError(TRACK_GAP_MESSAGE, name=root.name, detail=str(issues[0]))
     if simulation_status(root, scene).state != CURRENT:
         raise RigError(NO_SIMULATION_MESSAGE, name=root.name)
     result, items, rests, tracked = _read(root)

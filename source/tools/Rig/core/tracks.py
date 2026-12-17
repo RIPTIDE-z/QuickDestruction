@@ -6,13 +6,10 @@
 
 from dataclasses import dataclass
 
-from bpy_extras import anim_utils
 from mathutils import Quaternion, Vector
 
+from ....common.status import CHANNELS, read_curves
 from ..constants import MOTION_START_EPSILON
-
-# 读取的变换通道: 属性路径 -> 分量数
-CHANNELS = {"location": 3, "rotation_quaternion": 4}
 
 
 @dataclass
@@ -27,37 +24,13 @@ class Track:
     rotations: list
 
 
-def _read_curves(shard):
-    """读出碎块动作里的变换曲线
-
-    shard 碎块物体
-    返回 {(路径, 分量): 平铺的 [帧, 值, 帧, 值, ...]}; 没有动画时为 None
-    """
-    data = shard.animation_data
-    # 没有动画, 没有动作或没有动作槽位都算没有轨迹
-    if data is None or data.action is None or data.action_slot is None:
-        return None
-    # 5.x 的动作按槽位分通道包, 要先取到本槽位的曲线集合
-    bag = anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
-    if bag is None:
-        return None
-    curves = {}
-    for curve in bag.fcurves:
-        # 只读位置与四元数旋转, 其余通道 (缩放, 自定义属性) 与导出无关
-        if curve.data_path in CHANNELS:
-            flat = [0.0] * (2 * len(curve.keyframe_points))
-            curve.keyframe_points.foreach_get("co", flat)
-            curves[curve.data_path, curve.array_index] = flat
-    return curves
-
-
 def read_track(shard):
     """读出碎块的轨迹
 
     shard 碎块物体
     返回 Track; 没有完整的位置与朝向曲线, 或各曲线长度不一致时为 None
     """
-    curves = _read_curves(shard)
+    curves = read_curves(shard)
     if not curves:
         return None
     # 七条曲线 (位置三条, 四元数四条) 缺一不可
@@ -73,7 +46,7 @@ def read_track(shard):
     # 各通道长度相同也可能错帧, 直接按数组下标拼接会生成错误姿态
     if not frames or frames != list(range(frames[0], frames[0] + count)):
         return None
-    if any(curves[key][0::2] != frames for key in wanted):
+    if any(list(curves[key][0::2]) != frames for key in wanted):
         return None
     locations = [
         Vector([curves["location", axis][2 * index + 1] for axis in range(3)])

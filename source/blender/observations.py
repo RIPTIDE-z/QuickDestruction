@@ -1,16 +1,16 @@
 """Blender 实测插件: 在指定帧读取求值结果, 临时网格只存在于采集作用域"""
 
 import hashlib
+import json
 import math
 from array import array
 from dataclasses import dataclass
 
-from bpy_extras import anim_utils
 from mathutils import Vector
 
-from ..common import asset, geometry, shards
+from ..common import asset, drivers, geometry, shards
 from ..common.blender_context import evaluated_mesh, mesh_edit
-from ..common.status import CURRENT, simulation_status
+from ..common.status import CURRENT, body_matches, keyframe_issues, simulation_status
 from ..domain.evidence import Fact, Probe
 
 
@@ -20,34 +20,12 @@ class Scope:
     root: object
 
 
-def _buffer(digest, collection, name, kind, width=1):
-    """批量读取数据写入摘要, 避免把百万顶点的坐标放进反馈消息"""
-    values = array(kind, [0]) * (len(collection) * width)
-    collection.foreach_get(name, values)
-    digest.update(len(values).to_bytes(8))
-    digest.update(values)
-
-
-def geometry_digest(mesh):
-    """比较顶点、拓扑、材质分配和 UV, 不使用跨进程会变化的内存地址"""
-    digest = hashlib.sha256()
-    _buffer(digest, mesh.vertices, "co", "f", 3)
-    _buffer(digest, mesh.edges, "vertices", "i", 2)
-    _buffer(digest, mesh.loops, "vertex_index", "i")
-    _buffer(digest, mesh.polygons, "loop_start", "i")
-    _buffer(digest, mesh.polygons, "material_index", "i")
-    for layer in mesh.uv_layers:
-        digest.update(layer.name.encode())
-        _buffer(digest, layer.uv, "vector", "f", 2)
-    return digest.hexdigest()
-
-
 def object_state(obj):
     """保护源和非目标的原始数据, 空间与材质名称也纳入比较"""
     return {
         "type": obj.type,
         "matrix": [v for row in obj.matrix_world for v in row],
-        "mesh": geometry_digest(obj.data) if obj.type == "MESH" else None,
+        "mesh": geometry.geometry_digest(obj.data) if obj.type == "MESH" else None,
         "materials": [slot.material.name if slot.material else None for slot in obj.material_slots],
         "hidden": [obj.hide_viewport, obj.hide_render, obj.hide_get()],
     }
@@ -86,7 +64,7 @@ def _fragment(obj, graph):
             "faces": len(mesh.polygons) if mesh else 0,
             "triangles": sum(p.loop_total - 2 for p in mesh.polygons) if mesh else 0,
             "valid": finite,
-            "geometry": geometry_digest(mesh) if valid else None,
+            "geometry": geometry.geometry_digest(mesh) if valid else None,
         }
 
 
@@ -115,15 +93,19 @@ def fragments(scope):
 
 def bodies(scope):
     rows = []
-    for obj in asset.shards_of(scope.root):
+    pieces = asset.shards_of(scope.root)
+    for obj, matches in zip(
+        pieces, body_matches(scope.root, pieces, scope.context.scene), strict=True
+    ):
         body = obj.rigid_body
         mass = body.mass if body else None
-        valid = mass is not None and math.isfinite(mass) and mass > 0
+        valid = matches and mass is not None and math.isfinite(mass) and mass > 0
         rows.append(
             {
                 "name": obj.name,
                 "valid": valid,
-                "mass_kg": mass if valid else None,
+                "settings_match": matches,
+                "mass_kg": mass if mass is not None and math.isfinite(mass) else None,
                 "shape": body.collision_shape if body else None,
             }
         )
@@ -131,66 +113,20 @@ def bodies(scope):
     return {"invalid_bodies": Fact(sum(not r["valid"] for r in rows), n, n)}, rows
 
 
-def _missing_sample(piece, action, first, last):
-    """检查七个变换通道的每个采样时刻, 避免插值掩盖中间丢帧"""
-    data = piece.animation_data
-    if not data or not data.action:
-        # 静止碎块有意不写曲线, 有动作的数量另与烘焙记录核对
-        return None
-    if data.action != action or not data.action_slot:
-        return {"reason": "ACTION_SLOT_MISMATCH", "frame": first}
-    bag = anim_utils.action_get_channelbag_for_slot(action, data.action_slot)
-    curves = {(c.data_path, c.array_index): c for c in bag.fcurves} if bag else {}
-    for path, width in (("location", 3), ("rotation_quaternion", 4)):
-        for axis in range(width):
-            curve = curves.get((path, axis))
-            points = curve.keyframe_points if curve else ()
-            bad = _first_bad_frame(points, first, last)
-            if bad is not None:
-                return {"reason": "INVALID_KEYFRAME", "frame": bad, "channel": path, "axis": axis}
-    return None
+def scheduled(record):
+    return json.loads(record["scheduled_json"]) if "scheduled_json" in record else None
 
 
-def _first_bad_frame(points, first, last):
-    """缺失、重复、偏离整数帧及非有限坐标都不能当作完整烘焙"""
-    if not points:
-        return first
-    values = array("f", [0]) * (2 * len(points))
-    points.foreach_get("co", values)
-    for i in range(min(len(points), last - first + 1)):
-        if values[2 * i] != first + i or not math.isfinite(values[2 * i + 1]):
-            return first + i
-    if len(points) != last - first + 1:
-        return first + len(points)
-    return None
-
-
-def keyframe_issues(root):
-    """独立检查动作槽归属、移动块数量和采样覆盖, 返回首个异常位置"""
-    record = asset.sim_record(root)
-    action = asset.sim_action(root)
-    if not record or not action:
-        return [{"reason": "NO_BAKE"}]
-    issues = []
-    slots = set()
-    for piece in asset.shards_of(root):
-        if issue := _missing_sample(piece, action, record["frame_start"], record["frame_end"]):
-            issues.append({"name": piece.name, **issue})
-        elif piece.animation_data and piece.animation_data.action:
-            handle = piece.animation_data.action_slot.handle
-            if handle in slots:
-                issues.append({"name": piece.name, "reason": "DUPLICATE_SLOT"})
-            slots.add(handle)
-    if len(slots) != record["moved"]:
-        issues.append({"reason": "TRACK_COUNT", "expected": record["moved"], "actual": len(slots)})
-    return issues
+def contacts(record):
+    """缺少事件记录的旧烘焙保持未知, 不能推断为零次接触"""
+    return json.loads(record["contacts_json"]) if "contacts_json" in record else None
 
 
 def playback(scope):
     """从实际播放变换独立计算运动, 不能把烘焙时的统计当作回放结果"""
     scene = scope.context.scene
     record = asset.sim_record(scope.root)
-    if issues := keyframe_issues(scope.root):
+    if issues := keyframe_issues(scope.root) or drivers.collider_issues(scope.context, record):
         return {"motion_matches": Fact(False, 1, 1, "bool")}, {"issues": issues}
     pieces = asset.shards_of(scope.root)
     first, last = record["frame_start"], record["frame_end"]
@@ -210,6 +146,15 @@ def playback(scope):
         }
         for i, p in enumerate(pieces)
     ]
+    events = contacts(record)
+    by_path = {tuple(event["path"]): event for event in events or ()}
+    planned = scheduled(record)
+    sources = {}
+    for event in planned or ():
+        sources.setdefault(tuple(event["path"]), []).append(event)
+    for row in rows:
+        row["contact"] = by_path.get(tuple(row["path"]))
+        row["scheduled"] = sources.get(tuple(row["path"]), []) if planned is not None else None
     tracks = hashlib.sha256()
     try:
         for frame in range(first, last + 1):
@@ -244,6 +189,12 @@ def playback(scope):
     }, {
         "frames": [first, last],
         "track_hash": tracks.hexdigest(),
+        "contact_count": len(events) if events is not None else None,
+        "contact_hash": hashlib.sha256(
+            (record["contacts_json"] + record.get("scheduled_json", "")).encode()
+        ).hexdigest()
+        if events is not None
+        else None,
         "anchored_stable": stable,
         "session": record["run"],
         "settings": asset.runs(scene).get(record["run"], {}).get("settings"),
