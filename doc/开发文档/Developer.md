@@ -2,8 +2,8 @@
 
 ## 环境
 
-- 开发环境以 Python 3.13 为基准，运行 `uv sync --python 3.13` 安装 `ruff`、`pytest` 与 Blender 类型桩。
-- 插件源码在 `source/`，最低兼容版本为 Blender 5.2（`blender_manifest.toml` 中 `blender_version_min = "5.2.0"`），可直接使用 Python 3.13 语法与标准库。
+- 开发环境以 Python 3.13 为基准，运行 `uv sync --python 3.13` 安装 `ruff`、`pytest` 和 Blender 类型桩。
+- 插件源码在 `source/`，最低兼容版本为 Blender 5.2（`blender_manifest.toml` 中 `blender_version_min = "5.2.0"`），可以直接使用 Python 3.13 语法和标准库。
 - `tmp/` 不纳入版本控制：临时测试脚本放在 `tmp/script`，测试输出放在 `tmp/output_tmp`。正式测试脚本的增删遵循 [agents.md](../../agents.md)。
 
 ## 代码检查
@@ -47,9 +47,9 @@ def bone_name(number):
 
 ## 测试
 
-完整测试会从普通 Python 启动 `tests/blender/verify_agent.py`。它通过标准输入输出连接本地宿主，真实 Blender 进程负责造场景、计算、渲染、导出和回读，不需要打开用户文件。单独运行可用 `uv run python tests/blender/verify_agent.py $blender`。
+完整测试会从普通 Python 启动 `tests/blender/verify_agent.py`。它通过标准输入输出连接本地宿主，由真实 Blender 进程负责创建场景、计算、渲染、导出和回读，不需要打开用户文件。单独运行时可用 `uv run python tests/blender/verify_agent.py $blender`。
 
-在仓库根目录运行总入口脚本，依次执行单元测试和全部 Blender 集成与界面测试（任一项失败退出码为 1）：
+在仓库根目录运行总入口脚本，依次执行单元测试和全部 Blender 集成、界面测试；任一项失败时退出码为 1：
 
 ```powershell
 $blender = 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
@@ -83,7 +83,7 @@ uv run python scripts/run_tests.py $blender
 | `verify_agent.py` | 宿主 Python + 后台 Blender | 通过标准输入输出连接本地宿主与独立 Blender 进程，覆盖工具发现, 构建与派生, 证据翻页, 局部编辑, 图片, 对比, FBX 回读, 复核, 取消, 试验与选中 |
 | `verify_ui_draw.py` | 真实窗口（不加 `-b`，需 `--enable-event-simulate`） | 全部面板/子面板/弹出面板真实绘制、按页切换工具逐页绘制、绘制期写 ID 拒绝、源网格问题弹窗、模态烘焙启停与锁释放、计划预览真实绘制、按 Esc / 载入文件 / 停用插件时的撤回与资源释放 |
 
-- 单元测试只导入不依赖 Blender 的模块（虚拟环境虽装了类型桩，不能以 `import bpy` 成功作为脱离 Blender 的依据）。
+- 单元测试只导入不依赖 Blender 的模块。虚拟环境虽然装了类型桩，但 `import bpy` 能成功并不代表可以在脱离 Blender 的情况下运行。
 - 后台脚本共用 `tests/blender/harness.py`，通过判据为退出码 0 且输出 `ALL PASS`。
 - `verify_ui_draw.py` 的绘制入口由 `registration.TOOLS` 自动推导，新增工具或面板会自动纳入覆盖。
 

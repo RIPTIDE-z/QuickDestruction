@@ -55,10 +55,10 @@ flowchart TB
     application --> domain
 ```
 
-- 依赖方向为：`tools -> framework -> common -> domain`，工具也可直接调用 `common`、`application` 与 `domain`；`blender` 是适配层，调用 `common`、`application`、`framework` 与各工具 API；`application -> domain`。`domain`、`application` 不导入 `bpy`、`mathutils` 或具体工具。
+- 依赖方向为 `tools -> framework -> common -> domain`；工具也可以直接调用 `common`、`application` 和 `domain`。`blender` 是适配层，调用 `common`、`application`、`framework` 以及各工具 API，`application` 依赖 `domain`。`domain`、`application` 不导入 `bpy`、`mathutils` 或具体工具。
 - 工具之间不互相导入，跨工具数据经由 `common` 契约读写并保存在 `.blend` 数据块上。
-- 验收观测器现在随所属工具放在 `tools/<Tool>/observations.py`，`tool.py` 只引用本工具的观测声明；`blender` 不再被 `tools` 反向导入。运行期 `application.review.assemble` 把各阶段声明与依赖图组合为 `Reviewer`。
-- `tests/unit/test_guards.py` 用 AST 守卫：工具包中不出现 `_qd_` 字面量；工具之间不互导；`common` 不导入 `framework` 或 `tools`；`framework` 不导入 `tools` 或 `application`；`tools` 不导入 `blender`；`domain` 与 `application` 不接触 Blender 适配器。
+- 验收观测器随所属工具放在 `tools/<Tool>/observations.py`，`tool.py` 只引用本工具的观测声明；`blender` 不再被 `tools` 反向导入。运行期由 `application.review.assemble` 把各阶段声明和依赖图组合成 `Reviewer`。
+- `tests/unit/test_guards.py` 用 AST 守卫以下约束：工具包中不出现 `_qd_` 字面量；工具之间不互相导入；`common` 不导入 `framework` 或 `tools`；`framework` 不导入 `tools`、`application` 或 `blender`；`tools` 不导入 `blender`；`domain` 和 `application` 不接触 Blender 适配器。
 - 纯参数与纯计算模块（`schema`、`shards`、`impulse`、`ballistics`、`drivers` 的规格与快照、各工具 `settings`）顶层不导入 Blender，可用 `pytest` 脱离 Blender 直接测试。
 
 ### `common` 模块职责
@@ -113,7 +113,7 @@ TOOL = ToolSpec(
 | 面板与算子 | 面板继承 `ToolPanel` 与 `Panel`；算子继承 `ToolOperator` 与 `Operator`，实现 `run(context)`，返回非空文本作为 INFO 报告 |
 | 翻译 | 手写面板、菜单与算子均需声明英文 `bl_description`，规则见[翻译维护](Translations.md) |
 
-注册顺序为：翻译 -> 框架通用算子与预设类 -> 工具类 -> `Scene.qd_settings` -> 挂载参数组 -> 管线阶段表 -> 预设 -> 工具钩子。注册失败或注销时逆序清理；单步失败仍继续其余步骤并保留失败记录，待下次注销时重试。
+注册顺序为：翻译 -> 框架通用算子与预设类 -> 工具类 -> `Scene.qd_settings` -> 挂载参数组 -> 管线阶段表 -> 预设 -> 工具钩子。注册失败或注销时逆序清理；某一步失败时仍继续其余步骤并保留失败记录，待下次注销时重试。
 
 ## 参数、界面、错误与预设
 
@@ -174,8 +174,8 @@ TOOL = ToolSpec(
 - 统一四轨两阶段事务（`common/transaction.py` `StageTransaction`）：物理、模拟烘焙与绑定构建共用一套事务机制。`scratch` 保存无论成败都必须还原的临时现场（如刚体世界参数、成员、当前帧）；`mutations`（`MutationLog`）记录写前快照并在失败或取消时逆序还原；`ledger`（`ObjectLedger`）追踪新建的物体、集合、网格、骨架与动作以便失败回收；`retire` 登记待替换的旧数据，仅在提交成功后执行删除且异常隔离。
 - 烘焙步骤：校验（不改场景）-> 编译计划（`planning.compile_asset`）与受阻判定（`blocking.Walls`）-> 写入临时设置与交接关键帧 -> 逐帧推进采样与途中再交接 -> 写新成果动作与弹体飞行动画 -> 提交记录与配方 -> `retire` 队列清理旧动作与旧绑定。
 - 起动受阻判定（`Simulation/core/blocking.py`）：将冻结碎块、锚定碎块以及环境里 `kinematic=False` 的启用被动网格刚体视为墙。对碎块按质心缩小 2% 分段采样并用 `BVHTree.overlap` 求交，去掉朝墙相对速度分量以沿墙滑动；受阻时单独测试去掉自转的平移，按“前方优先”的拓扑顺序加至多三轮处理同帧起动的邻块环。
-- 统一管线调度（`framework/pipeline.py`）根据 `StageSpec.needs` 拓扑排序。回退保留目标与前置依赖并逆序清理其他阶段。增量更新按资产各自目标和配方分组，遇到共同模拟配置冲突先拒绝。默认跳过 `auto_update=False` 的导出阶段。
-- 可取消长任务（`framework/longtask.py`）：管线更新、模拟烘焙与绑定构建共用模态长任务与 `common/busy.py` 全局运行锁。推进期间禁用写按钮、放行视口导航，按 Esc 关闭生成器即回滚；载入文件前（`load_pre`）与注销算子时通过运行锁统一取消并释放计时器、进度条与状态栏。
+- 统一管线调度（`framework/pipeline.py`）根据 `StageSpec.needs` 拓扑排序。回退时保留目标及其前置依赖，并逆序清理其他阶段。增量更新按各资产的目标和配方分组，遇到共同模拟配置冲突时先拒绝。默认跳过 `auto_update=False` 的导出阶段。
+- 可取消长任务（`framework/longtask.py`）：管线更新、模拟烘焙与绑定构建共用模态长任务和 `common/busy.py` 的全局运行锁。推进期间禁用写按钮，但放行视口导航；按 Esc 关闭生成器即回滚。载入文件前（`load_pre`）与注销算子时，通过运行锁统一取消，并释放计时器、进度条和状态栏。
 
 ## 阶段 API
 
