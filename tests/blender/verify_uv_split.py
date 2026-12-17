@@ -12,7 +12,7 @@
     7. 编辑模式下点按钮失败时回到编辑模式
     8. 面数多, 小部件多时耗时可接受
     9. 每段侧壁展开成独立的长条 UV: U 长度等于裂缝长度, V 等于壳厚, 密度均匀, 条带互不重叠,
-       写进每一个 UV 层, 闭合条带的接缝处理正确, 绑定构建的盒投影不覆盖它们
+       写进每一个 UV 层, 闭合条带的接缝处理正确, 绑定构建的共享图集不改写外表面
     10. 断面材质索引指向最后一个槽之后时, 碎块自动多一个 <材质>_Interior 槽, 侧壁用它, 再拆复用
 测试过程:
     用 bmesh 直接造网格: 每个连通块给出顶点, 面与每个面的岛标签, UV 取顶点坐标加按标签的平移,
@@ -286,7 +286,7 @@ def strip_stats(members, walls, uv, second, flag):
 
 def case_strips():
     """侧壁展开成独立长条: 每段侧壁一个 UV 岛, U 长度等于裂缝长度, V 等于壳厚, 密度均匀, 互不重叠, 写进每个 UV 层;
-    绑定构建的盒投影跳过它们"""
+    绑定构建的共享图集再把侧壁排进断面区域"""
     from source.tools.Rig.core import interior as rig_interior
 
     harness.reset()
@@ -324,15 +324,25 @@ def case_strips():
             a[2] < b[3] and b[2] < a[3] for i, a in enumerate(boxes) for b in boxes[i + 1 :]
         )
         check(f"{shard.name}: 条带在 UV 上互不重叠", not overlap)
-        # 绑定构建的盒投影: 已展开的侧壁不应被改写
+        # 绑定构建的共享图集: 侧壁作为断面一起参与图集排布, 外表面 UV 保持原样
         copy = shard.data.copy()
-        before = [tuple(d.uv) for d in copy.uv_layers.active.data]
-        written = rig_interior.box_project(copy, 1.0)
-        after = [tuple(d.uv) for d in copy.uv_layers.active.data]
+        flags = [False] * len(copy.polygons)
+        attr = copy.attributes.get(shards.INTERIOR_ATTRIBUTE)
+        if attr is not None:
+            attr.data.foreach_get("value", flags)
+        exterior_loops = [
+            loop for poly in copy.polygons if not flags[poly.index] for loop in poly.loop_indices
+        ]
+        before = {loop: tuple(copy.uv_layers.active.data[loop].uv) for loop in exterior_loops}
+        written = rig_interior.pack_atlas(copy, 1.0)
+        after = {loop: tuple(copy.uv_layers.active.data[loop].uv) for loop in exterior_loops}
         bpy.data.meshes.remove(copy)
         check(
-            f"{shard.name}: 盒投影跳过已展开的侧壁", written == 0 and before == after, str(written)
+            f"{shard.name}: 共享图集把侧壁排进断面图集",
+            written == len(rig_interior.interior_faces(shard.data) or ()),
+            str(written),
         )
+        check(f"{shard.name}: 图集不改变外表面 UV", before == after)
     # 圆盘一圈, 圆环内外两圈, 外圈与板边两圈
     check("每段侧壁各成一条: 共 5 条", total == 5, str(total))
 

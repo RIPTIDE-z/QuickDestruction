@@ -89,7 +89,14 @@ def verify(blender, workspace):
         check=True,
     )
     original = path.read_bytes()
-    command = [sys.executable, "-m", "host", "--workspace", str(workspace), "--blender", blender]
+    command = [
+        sys.executable,
+        str(ROOT / "source" / "agent" / "launch.py"),
+        "--workspace",
+        str(workspace),
+        "--blender",
+        blender,
+    ]
     entry = json.loads(subprocess.check_output([*command, "register", str(path)]))
     with Client(command) as client:
         print("检查工具目录与明确目标")

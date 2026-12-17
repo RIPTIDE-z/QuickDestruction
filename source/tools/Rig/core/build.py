@@ -242,7 +242,7 @@ def _segment_entries(inputs, segment, statics, still_group, with_base):
     return entries
 
 
-def _build_geometry(context, tracker, collection, label, plan, inputs, values, asset_id):
+def _build_geometry(context, tracker, collection, label, plan, inputs, asset_id):
     """按划分建骨架, 蒙皮网格与动画
 
     context Blender 上下文
@@ -294,8 +294,6 @@ def _build_geometry(context, tracker, collection, label, plan, inputs, values, a
             if len(plan) > 1:
                 mesh_name = f"{label}{MESH_SUFFIX}_{armature_index + 1:02d}_{segment_index + 1:02d}"
             mesh = merge.build_mesh(context, tracker, mesh_name, collection, entries, obj)
-            if values.interior_uv == "BOX":
-                interior.box_project(mesh.data, values.interior_uv_scale)
             mesh_objects.append(mesh)
         # 原物体网格单独一段, 归第一个骨架, 只引用原物体骨骼
         if plan_swap is not None and armature_index == 0:
@@ -308,6 +306,50 @@ def _build_geometry(context, tracker, collection, label, plan, inputs, values, a
     for index, (obj, members) in enumerate(zip(armature_objects, per_armature, strict=True)):
         _write_animations(tracker, obj, index, members, inputs, asset_id)
     return armature_objects, mesh_objects, mapping, per_armature
+
+
+def _source_uv_mesh(context, root):
+    """取源物体当前求值网格的副本, 只用于读取外表面 UV 占位; 失败时返回 None
+
+    context Blender 上下文
+    root 资产根集合
+    返回 网格数据或 None
+    """
+    source = asset.source_of(root)
+    if source is None or source.type != "MESH":
+        return None
+    try:
+        depsgraph = context.evaluated_depsgraph_get()
+        evaluated = source.evaluated_get(depsgraph)
+        return bpy.data.meshes.new_from_object(
+            evaluated, preserve_all_data_layers=True, depsgraph=depsgraph
+        )
+    except RuntimeError:
+        return None
+
+
+def _pack_interior_uv(context, mesh_objects, root, values):
+    """给资产的全部蒙皮网格铺共享断面图集
+
+    空闲区域优先取源物体外表面的 UV 占用; 源物体不存在或没有对应 UV 层时回退到
+    全部蒙皮网格外表面 UV 的并集; 保持不变时不做处理
+    context Blender 上下文
+    mesh_objects 蒙皮网格物体序列
+    root 资产根集合
+    values 参数值, 提供断面 UV 方式与缩放
+    """
+    if values.interior_uv != "ATLAS":
+        return
+    source_mesh = _source_uv_mesh(context, root)
+    references = [mesh.data for mesh in mesh_objects]
+    try:
+        for mesh in mesh_objects:
+            interior.pack_atlas(
+                mesh.data, values.interior_uv_scale, references, source_mesh=source_mesh
+            )
+    finally:
+        if source_mesh is not None:
+            bpy.data.meshes.remove(source_mesh)
 
 
 def _write_animations(tracker, obj, index, members, inputs, asset_id):
@@ -525,8 +567,9 @@ def _build_one(context, root, values, tracker, log):
     )
     # 物体先用带前缀的临时名, 提交时旧导出已删, 再改回最终名字, 避免与旧导出重名得到 .001 后缀
     armatures, meshes, mapping, _members = _build_geometry(
-        context, tracker, building, BUILDING_PREFIX + label, plan, inputs, values, asset_id
+        context, tracker, building, BUILDING_PREFIX + label, plan, inputs, asset_id
     )
+    _pack_interior_uv(context, meshes, root, values)
     yield Progress(4, STAGES)
     rig_id = uuid.uuid4().hex
     record = {

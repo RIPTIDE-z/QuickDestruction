@@ -34,7 +34,11 @@
     "{name}: {count} shards": "{name}：{count} 块碎块",
     "{count} assets selected": "已选中 {count} 个资产",
     "{up_to_date} of {count} assets are up to date": "{count} 个资产中有 {up_to_date} 个全部阶段均已最新",
-    "{count} source objects with saved recipes": "已选中 {count} 个带历史配方的源物体"
+    "{count} source objects with saved recipes": "已选中 {count} 个带历史配方的源物体",
+    "Copy MCP Config": "复制 MCP 配置",
+    "Copy Start Command": "复制启动命令",
+    "Copied MCP configuration to clipboard": "已复制 MCP 配置到剪贴板",
+    "Copied Agent start command to clipboard": "已复制 Agent 启动命令到剪贴板"
   },
   "tooltips": {
     "Measure evaluated fragments and report invalid meshes in the selected assets": "检查所选资产的实际求值网格，报告无效碎块和三角形数量",
@@ -43,6 +47,8 @@
     "Cleanly roll back the selected assets to an earlier stage and clear all downstream stages": "将选中资产回退到指定前置阶段，并逆序清理全部下游产物",
     "Pipeline stage to roll back to": "要回退到的管线阶段",
     "Choose a pipeline stage to roll back to": "选择要回退到的管线阶段",
-    "Remove all fractured assets and clear saved plugin recipes from their source objects": "拆除选中资产并清除源物体上保存的全部插件配方数据"
+    "Remove all fractured assets and clear saved plugin recipes from their source objects": "拆除选中资产并清除源物体上保存的全部插件配方数据",
+    "Copy a ready-to-paste MCP client configuration for the local QuickDestruction Agent host": "复制可直接粘贴到 MCP 客户端的本地 QuickDestruction Agent 宿主配置",
+    "Copy a PowerShell command that starts the local QuickDestruction Agent host": "复制可启动本地 QuickDestruction Agent 宿主的 PowerShell 命令"
   }
 }

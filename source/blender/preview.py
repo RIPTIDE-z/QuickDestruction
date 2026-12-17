@@ -22,6 +22,9 @@ from ..common.status import (
 from ..domain.intent import VIEWS, frame_file
 from ..tools.Rig.api import skin_samples
 
+# 投影面积小于该值 (像素平方) 的面视为亚像素碎片, 只作外边界参考而不要求必须画出
+MIN_PROJECTED_AREA = 0.1
+
 
 def _roots(request):
     """按资产引用取回并校验审阅用的根集合
@@ -217,11 +220,11 @@ def _color(index, collider=False):
     return mat
 
 
-def _scene(resolution, sequence):
-    """创建独立检查场景, 含正交相机, 自定义灯光与透明背景
+def _scene(resolution):
+    """创建独立检查场景: 正交相机, 透明背景与确定性的 Workbench 材质色渲染
 
+    Workbench 直接光栅化材质显示色, 薄片和窄投影不会被路径采样漏掉, 同一帧重复渲染结果一致
     resolution 输出边长像素
-    sequence 为真时使用更少采样的动画设置
     返回 检查场景
     """
     scene = bpy.data.scenes.new("Inspection")
@@ -229,18 +232,14 @@ def _scene(resolution, sequence):
     scene.collection.objects.link(camera)
     camera.data.type = "ORTHO"
     scene.camera = camera
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
-    scene.cycles.samples = 4 if sequence else 8
-    scene.cycles.use_denoising = False
-    scene.world = bpy.data.worlds.new("Background")
-    background = next(n for n in scene.world.node_tree.nodes if n.type == "BACKGROUND")
-    background.inputs["Color"].default_value = (0.16, 0.19, 0.24, 1)
-    light = bpy.data.lights.new("Key", "SUN")
-    light.energy = 3
-    sun = bpy.data.objects.new("Key", light)
-    sun.rotation_euler = Vector((-0.4, 0.8, -1)).to_track_quat("-Z", "Y").to_euler()
-    scene.collection.objects.link(sun)
+    scene.render.engine = "BLENDER_WORKBENCH"
+    shading = scene.display.shading
+    shading.light = "STUDIO"
+    shading.color_type = "MATERIAL"
+    shading.show_shadows = False
+    shading.show_cavity = False
+    shading.show_object_outline = False
+    shading.show_specular_highlight = False
     scene.render.resolution_x = scene.render.resolution_y = resolution
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
@@ -339,7 +338,7 @@ def _draw(context, objects, plan, folder, sequence):
     返回 无
     """
     cameras = _cameras(context, objects, plan, folder)
-    scene = _scene(plan["resolution"], sequence)
+    scene = _scene(plan["resolution"])
     copies = []
     done = 0
     for frame in _frames(plan):
@@ -391,42 +390,91 @@ def render(context, request, folder):
 
 
 def _projection(objects, graph, shot, size):
-    """从原场景的求值顶点独立预测正交投影边界, 可发现渲染副本卡在旧帧"""
+    """从原场景的求值顶点独立预测正交投影边界, 可发现渲染副本卡在旧帧
+
+    返回 (显著面边界, 全部面边界): 显著面是投影面积不小于 MIN_PROJECTED_AREA 像素平方的面;
+    光栅化器会跳过或亚像素抖动合并比这更小的薄片, 因此只要求像素前景包住显著面边界,
+    同时不允许像素前景超出全部面边界
+    """
     inverse = Quaternion(shot["rotation"]).inverted().to_matrix()
     scale = size / shot["ortho_scale"]
     offset = inverse @ Vector(shot["center"])
-    x0 = y0 = math.inf
-    x1 = y1 = -math.inf
+    full = [math.inf, math.inf, -math.inf, -math.inf]
+    significant = [math.inf, math.inf, -math.inf, -math.inf]
     for obj in objects:
         with evaluated_mesh(obj, graph) as (evaluated, mesh):
             transform = inverse.to_4x4() @ evaluated.matrix_world
-            for vertex in mesh.vertices:
-                x, y, _z = transform @ vertex.co
-                x0, x1 = min(x0, x), max(x1, x)
-                y0, y1 = min(y0, y), max(y1, y)
-    return [
-        round((value - center) * scale + size / 2)
-        for value, center in zip(
-            (x0, y0, x1, y1), (offset.x, offset.y, offset.x, offset.y), strict=True
-        )
-    ]
+            projected = [transform @ vertex.co for vertex in mesh.vertices]
+            for polygon in mesh.polygons:
+                corners = [projected[index] for index in polygon.vertices]
+                points = [
+                    (
+                        (corner.x - offset.x) * scale + size / 2,
+                        (corner.y - offset.y) * scale + size / 2,
+                    )
+                    for corner in corners
+                ]
+                xs = [point[0] for point in points]
+                ys = [point[1] for point in points]
+                _grow(full, xs, ys)
+                area = 0.0
+                ax, ay = points[0]
+                for index in range(1, len(points) - 1):
+                    bx, by = points[index]
+                    cx, cy = points[index + 1]
+                    area += abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) * 0.5
+                if area >= MIN_PROJECTED_AREA:
+                    _grow(significant, xs, ys)
+    return (
+        [round(value) for value in significant],
+        [round(value) for value in full],
+    )
+
+
+def _grow(box, xs, ys):
+    """把一组像素坐标并入边界盒 (最小 x, 最小 y, 最大 x, 最大 y)"""
+    box[0] = min(box[0], min(xs))
+    box[1] = min(box[1], min(ys))
+    box[2] = max(box[2], max(xs))
+    box[3] = max(box[3], max(ys))
 
 
 def _check_image(path, expected, size):
-    """空图、越界、明显偏离实际姿态的画面均不能作为成功交付"""
+    """空图、越界、明显偏离实际姿态的画面均不能作为成功交付
+
+    expected 为 (显著面边界, 全部面边界) 二元组
+    """
     stats = _pixels(path, size)
     actual = stats["pixel_bounds"]
-    delta = max(abs(a - b) for a, b in zip(actual, expected, strict=True)) if actual else None
+    significant, full = expected
+    tol = max(3, size * 0.01)
     issues = []
     if not actual:
         issues.append("EMPTY_FRAME")
     elif stats["touches_border"]:
         issues.append("FRAME_CLIPPED")
-    elif delta > max(3, size * 0.01):
-        issues.append("PROJECTION_MISMATCH")
+    else:
+        # 像素必须覆盖显著面: 前景左/下界不能晚于显著面, 右/上界不能早于显著面
+        missing = max(
+            actual[0] - significant[0],
+            actual[1] - significant[1],
+            significant[2] - actual[2],
+            significant[3] - actual[3],
+        )
+        # 像素不能超出全部几何的投影范围
+        outside = max(
+            full[0] - actual[0],
+            full[1] - actual[1],
+            actual[2] - full[2],
+            actual[3] - full[3],
+        )
+        if missing > tol or outside > tol:
+            issues.append("PROJECTION_MISMATCH")
+    delta = max(abs(a - b) for a, b in zip(actual, significant, strict=True)) if actual else None
     return {
         **stats,
-        "expected_bounds": expected,
+        "expected_bounds": significant,
+        "full_bounds": full,
         "edge_error_px": delta,
         "issues": issues,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),

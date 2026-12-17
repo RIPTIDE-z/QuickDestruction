@@ -150,12 +150,12 @@ def test_layer_direction():
         "bpy",
         "bmesh",
         "mathutils",
-        "host",
         "source.tools",
         "source.blender",
         "source.framework",
         "source.common",
         "source.registration",
+        "source.agent",
     )
     forbidden = {
         "common": ("source.framework", "source.tools"),

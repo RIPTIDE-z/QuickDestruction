@@ -7,13 +7,14 @@ import sys
 import time
 from pathlib import Path
 
-from source.domain.intent import frame_file
-
+from ..domain.intent import frame_file
 from .contracts import Fault
 from .storage import ACTIVE, digest, read, save, uid
 
-ROOT = Path(__file__).resolve().parent.parent
-WORKER = ROOT / "source" / "worker.py"
+ROOT = Path(__file__).resolve().parent
+PACKAGE = ROOT.parent.name
+PACKAGE_PARENT = ROOT.parent.parent
+WORKER = ROOT.parent / "worker.py"
 WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TIMEOUT = 900
 
@@ -71,11 +72,23 @@ def launch(store, ref, blender):
     """监督进程独立于一次 RPC, 客户端断线不等于取消已受理的任务"""
     folder = store.root / ref
     folder.mkdir(exist_ok=True)
-    command = [sys.executable, "-m", "host.supervisor", str(store.root), ref, str(blender)]
+    command = [
+        sys.executable,
+        "-m",
+        f"{PACKAGE}.agent.supervisor",
+        str(store.root),
+        ref,
+        str(blender),
+    ]
+    # 监督进程以模块方式启动, 需要包根目录的父目录在模块搜索路径里
+    env = dict(os.environ)
+    paths = [str(PACKAGE_PARENT), env.get("PYTHONPATH", "")]
+    env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
     with (folder / "supervisor.log").open("wb") as log:
         subprocess.Popen(
             command,
-            cwd=ROOT,
+            cwd=PACKAGE_PARENT,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -226,8 +239,13 @@ def checked_manifest(store, ref):
         raise Fault("NOT_PUBLISHED", "A published artifact is required")
     intent = read(folder / "publish_intent.json")
     hashes = intent["files"] if "files" in intent else {"model.blend": intent["hash"]}
+    present = {
+        path.relative_to(manifest.parent).as_posix()
+        for path in manifest.parent.rglob("*")
+        if path.is_file()
+    }
     if (
-        {p.name for p in manifest.parent.iterdir()} != {*hashes, "manifest.json"}
+        present != {*hashes, "manifest.json"}
         or digest(manifest) != intent["manifest"]
         or any(
             not (manifest.parent / name).is_file() or digest(manifest.parent / name) != expected
@@ -604,8 +622,10 @@ def _animation(store, ref, blender, plan):
         raise Fault("CONTENT_CHANGED", "Source or frames changed during readback")
     staged = folder / "staged"
     staged.mkdir()
+    frames_dir = staged / "frames"
+    frames_dir.mkdir()
     for name in files:
-        (compute / name).rename(staged / name)
+        (compute / name).rename(frames_dir / name)
     # 离线查看器只内嵌有界数值与白名单视角, 不插入文件里的用户文本
     from .storage import encode
 
@@ -626,6 +646,7 @@ def _animation(store, ref, blender, plan):
     (staged / "index.html").write_text(
         template.replace("/*TIMELINE*/", encode({**timeline, "metrics": metrics})), encoding="utf-8"
     )
+    files = {f"frames/{name}": expected for name, expected in files.items()}
     files["index.html"] = digest(staged / "index.html")
     result.update(publication="published", viewer="index.html")
     save(

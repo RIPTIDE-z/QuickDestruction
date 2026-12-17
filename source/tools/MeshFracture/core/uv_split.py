@@ -515,7 +515,7 @@ def _strip_coordinates(loop_a, loop_b, walls, unit):
 def _unwrap_strips(bm, strips, unit, flag_layer):
     """把每条侧壁条带展开成独立的长条 UV 岛, 写进每一个 UV 层, 条带上下错开互不重叠
 
-    展开成功的侧壁面在 flag_layer 上记为真, 绑定构建的盒投影据此跳过它们
+    展开成功的侧壁面在 flag_layer 上记为真, 记录它们已有条带 UV, 后续可按需辨识
     bm 一块碎块的 BMesh
     strips _bridge 返回的条带列表
     unit 网格每单位长度对应的 UV 长度

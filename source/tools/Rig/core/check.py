@@ -274,7 +274,7 @@ def _transform_issues(armatures, meshes):
 
 
 def _interior_issues(meshes, config):
-    """断面 UV: 盒投影但碎块没有断面标记, 或有断面而网格没有 UV 层
+    """断面 UV: 共享图集但碎块没有断面标记, 或有断面而网格没有 UV 层
 
     meshes 蒙皮网格物体列表
     config 参数值, 提供断面 UV 方式
@@ -286,9 +286,9 @@ def _interior_issues(meshes, config):
         if is_intact(obj):
             continue
         faces = interior.interior_faces(obj.data)
-        # 没有断面标记: 选了盒投影才需要提示, 保持不变时本来就不处理
+        # 没有断面标记: 选了共享图集才需要提示, 保持不变时本来就不处理
         if faces is None:
-            if config.interior_uv == "BOX":
+            if config.interior_uv == "ATLAS":
                 issues.append(
                     Issue(WARNING, "INTERIOR_UV", INTERIOR_MARK_MESSAGE, {"name": obj.name})
                 )

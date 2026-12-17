@@ -1,17 +1,22 @@
-# 使用本地 Agent 工具
+# Agent 宿主与 MCP 参考
+
+本文面向开发者和集成方，说明本地 Agent 宿主、CLI、MCP 工具与证据格式。普通使用说明见[Agent 工作流](../使用说明/08-Agent工作流.md)。
+宿主实现位于 `source/agent/`，随插件扩展一起分发，不需要单独部署后端。
+
 
 通过本地宿主操作已经保存的可信场景。Blender 里的 N 面板仍可继续使用；两种入口共享产物插件、参数校验以及网格、物理、模拟和绑定实现。后台读取的是磁盘上的文件版本，看不到未保存的编辑。
 
 ## 首次运行
 
-需要 Python 3.13 和 Blender 5.2。在仓库里，从根目录运行；使用独立分发包时，先解压并进入包含 `host` 和 `source` 的目录。准备一个只有一个场景、一个视图层的自包含 blend 文件。源网格应当有面、封闭且不自相交，并选择本地、独立、未隐藏的原始网格。先处理父级、修改器、形态键、外链和已有刚体。已有驱动会影响计算结果。不要打开不受信任的文件；禁用自动脚本并不能隔离文件系统。
+需要 Python 3.13 和 Blender 5.2。在仓库里，从根目录运行；使用独立分发包时，先解压并进入解压后的目录。准备一个只有一个场景、一个视图层的自包含 blend 文件。源网格应当有面、封闭且不自相交，并选择本地、独立、未隐藏的原始网格。先处理父级、修改器、形态键、外链和已有刚体。已有驱动会影响计算结果。不要打开不受信任的文件；禁用自动脚本并不能隔离文件系统。
 
 下面是 PowerShell 示例。把路径换成自己的受信文件，并确保输出目录是当前用户的私有目录。作业和证据默认保存在其中，不会自动清理。
 
 ```powershell
 $blender = 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
 $workspace = Join-Path $env:LOCALAPPDATA 'QuickDestruction\jobs'
-$arguments = @('-m','host','--workspace',$workspace,'--blender',$blender)
+$launch = (Get-ChildItem -Recurse -Filter launch.py | Where-Object { $_.FullName -like '*agent*' } | Select-Object -First 1).FullName
+$arguments = @($launch,'--workspace',$workspace,'--blender',$blender)
 $inputFile = 'D:\Scenes\wall.blend'
 $registered = python @arguments register $inputFile | ConvertFrom-Json
 function Invoke-DestructionTool($name, $parameters) {
@@ -54,7 +59,7 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 
 ## 接入 MCP
 
-把客户端工作目录设为包含 `host` 与 `source` 的根目录，命令指向 Python 3.13，参数等价于 `python @arguments serve`。使用本地 stdio 和 2026-07-28 修订。调用者需要从操作员那里取得 `input_ref`；不开放让模型自行登记路径、修改源码、执行表达式或指定覆盖文件的工具。旧握手客户端请使用 CLI。不要在多个互不信任的用户之间共用工作区。
+把 MCP 客户端命令设为 Python 3.13，参数指向扩展内 `agent/launch.py`，参数等价于 `python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> serve`。使用本地 stdio 和 2026-07-28 修订。调用者需要从操作员那里取得 `input_ref`；不开放让模型自行登记路径、修改源码、执行表达式或指定覆盖文件的工具。旧握手客户端请使用 CLI。不要在多个互不信任的用户之间共用工作区。
 
 | 任务 | 操作与下一步 |
 |---|---|
@@ -66,7 +71,7 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 | 预测驱动 | qd_preview_motion。传物理或动画作品的 artifact_ref，查看预编译事件和每帧模拟秒。动态碰撞需要烘焙；affected 为 null 表示尚不可知 |
 | 执行 | qd_run。所有计划都必须在有效期内首次提交；拿到作业编号并不代表成功 |
 | 检查 | qd_job。先看 execution、verification、publication，再看 checks。附带 evidence_ref 可以展开每个碎块或轨迹的明细 |
-| 复核 | qd_verify。fracture_basic 只验收几何，full 会复查该交付目标的依赖。复核不会生成新模型 |
+| 复核 | qd_verify。artifact_ref 必须是成功发布作业返回的成果引用，不能传 qd_inspect 的资产引用。fracture_basic 只验收几何，full 会复查该交付目标的依赖。复核不会生成新模型 |
 | 方案差异 | qd_compare。输入两个同源、同宿主、同帧、同目标的产物编号，差值方向是右减左 |
 | 单帧快照 | qd_view。传已发布模型的 artifact_ref、frame、view。按当前碎块姿态单独取景，适合放大查看细节 |
 | 整段审阅 | qd_plan_animation 规划连续帧和视角。qd_run 提交，qd_job 跟踪并查看验收，qd_frame 取回原始帧号对应的图片和实测数据 |
@@ -214,7 +219,7 @@ if ($report.publication -eq 'published' -and $report.verification -eq 'passed') 
 }
 ```
 
-打开输出的 `index.html`：左右键逐帧，空格播放，点击单个画面放大。复制时带上整个 `published` 目录；不要把额外文件写进交付目录，宿主会核对文件集合。各方向在本段内锁定镜头，不同作业的取景可能不同。图片是碎块分色检查图，保留透明背景，不含原场景的灯光、材质外观和无关物体。
+打开输出的 `index.html`：左右键逐帧，空格播放，点击单个画面放大；逐帧 PNG 位于同级的 `frames/` 子目录。复制时带上整个 `published` 目录；不要把额外文件写进交付目录，宿主会核对文件集合。各方向在本段内锁定镜头，不同作业的取景可能不同。图片是碎块分色检查图，保留透明背景，不含原场景的灯光、材质外观和无关物体。
 
 Agent 可以先看 `qd_job` 的报告，再用同一个 `job_ref` 和 `evidence_ref` 翻页查看明细。MCP 的 `qd_frame` 在 `content` 内返回图片，CLI 在 `image.data` 内返回 Base64。`motion.displaced` 表示当前偏离静止姿态的块数，包含只旋转的块；最大位移以 Blender 单位计。`skin` 只覆盖可映射且已显示的碎块，空数组表示该帧没有蒙皮测量。连续相同画面可能来自起动前的静止。
 
@@ -230,7 +235,7 @@ Agent 可以先看 `qd_job` 的报告，再用同一个 `job_ref` 和 `evidence_
 
 `qd_job` 返回 `cancelled` 时没有发布物。若读证据出现 `CONTENT_CHANGED`，请保留原作业以便排查，不要沿用旧的分页结论。文件内容缺失、改变或缺少可校验摘要，都可能触发这个错误。
 
-驱动随机采样使用碎块路径、静止世界质心和驱动种子。更换版本后，已有烘焙保持原轨迹；重新烘焙时，随机偏转和旋转可能改变。需要对比时，请固定构建版本、输入和场景设置，保存原作品并对照 `playback` 的 `track_hash`。跨机器或不同求解器版本的结果仍需单独验证。
+驱动随机采样使用碎块路径、静止世界质心和驱动种子（`shards.motion_key`），同一份输入在任何新资产上重算也会得到相同轨迹。旧格式资产不迁移，也不按旧随机键重算。需要对比时，请固定构建版本、输入和场景设置，保存原作品并对照 `playback` 的 `track_hash`。跨机器或不同求解器版本的结果仍需单独验证。
 
 需要驱动时，在 `qd_plan_build` 中使用可选的 `driver` 对象，例如 `{"role":"EXPLOSION","location":[0,0,3],"radius":4,"speed":3,"frame":1}`。位置和半径使用世界空间 Blender 单位；起动帧必须早于结束帧。也可以使用 `PUSH` 或 `VORTEX`。场景里已有的驱动仍然参与计算。多源版本作为整组派生，不接受静默缩小参与者集合。
 

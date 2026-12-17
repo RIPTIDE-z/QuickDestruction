@@ -5,7 +5,7 @@
        逐帧 (全部帧) 蒙皮网格与碎块动画的世界顶点一致; 命名, 集合, 材质与记录正确; 构建不留临时数据
     2. 骨骼上限: 每段网格骨骼数与每个骨架骨骼总数的上限生效, 拆分后仍逐帧一致
     3. 骨骼名: 平铺编号 b_001 起, 按碎块路径顺序, 记录映射
-    4. 断面 UV: 盒投影只写断面, 外表面 UV 不变; 选择保持时断面 UV 不动
+    4. 断面 UV: 共享图集只把断面排进 UV 方格空闲区, 不覆盖外表面且外表面 UV 不变; 选择保持时不写 UV
     5. 失败回滚: 校验失败时旧导出, 绑定记录与场景选择原样保留, 没有残留的临时数据
     6. 状态: 构建后输入未变; 重新烘焙后过期; 导出记录随绑定重建而过期; 设置摘要随参数变化
     6b. 归属: 场景里已有同名集合时文件名仍取资产名; 用户放进导出集合的物体与共用的数据
@@ -79,10 +79,11 @@ HIDDEN = 0.001
 SWAP = {"rig_mode": "SWAP", "intact_hide_frame": 5, "shards_show_frame": 3}
 
 
-def baked_asset(count=10, partial=False):
+def baked_asset(count=10, partial=False, source_uv=False):
     """切碎, 应用物理并烘焙一个资产, 返回 (根集合, 碎块列表)
 
     partial 为真时只有一部分碎块被爆炸波及
+    source_uv 为真时在切割前给源物体加一块只占部分 UV 方格的真实 UV
     """
     reset()
     for action in list(bpy.data.actions):
@@ -94,6 +95,12 @@ def baked_asset(count=10, partial=False):
     sim = scene.qd_settings.simulation
     sim.use_scene_range, sim.time_scale = True, 1.0
     source = cube("Src", half=1.0, location=(0.0, 0.0, 1.0))
+    if source_uv:
+        layer = source.data.uv_layers.new(name="UVMap")
+        for poly in source.data.polygons:
+            for loop in poly.loop_indices:
+                co = source.data.vertices[source.data.loops[loop].vertex_index].co
+                layer.data[loop].uv = (0.05 + (co.x + 1.0) * 0.2, 0.05 + (co.y + 1.0) * 0.2)
     seeds(source, count, 0.9, 7)
     result = generate_fragments(bpy.context, [source], {**FRACTURE, "collection_name": "Out"})
     root = result.source_to_asset[source]
@@ -245,27 +252,109 @@ def uv_of(mesh, face):
     return [tuple(layer.data[loop].uv) for loop in mesh.polygons[face].loop_indices]
 
 
+def _raster_uv(mesh, faces, want_interior, grid=256):
+    """把 UV 三角形按是否断面光栅化到占用网格"""
+    layer = mesh.uv_layers.active
+    interior_set = set(faces)
+    mesh.calc_loop_triangles()
+    coords = [tuple(round(c, 6) for c in item.uv) for item in layer.data]
+    out = bytearray(grid * grid)
+    for tri in mesh.loop_triangles:
+        if (tri.polygon_index in interior_set) != want_interior:
+            continue
+        points = [coords[loop] for loop in (tri.loops[0], tri.loops[1], tri.loops[2])]
+        ys = [p[1] for p in points]
+        y0 = max(0, int(min(ys) * grid))
+        y1 = min(grid - 1, int(max(ys) * grid) + 1)
+        for y in range(y0, y1 + 1):
+            cy = (y + 0.5) / grid
+            cuts = []
+            for i in range(3):
+                ax, ay = points[i]
+                bx, by = points[(i + 1) % 3]
+                if (ay > cy) != (by > cy):
+                    cuts.append(ax + (cy - ay) * (bx - ax) / (by - ay))
+            cuts.sort()
+            for j in range(0, len(cuts) - 1, 2):
+                low = max(0, int(cuts[j] * grid))
+                high = min(grid - 1, int(cuts[j + 1] * grid)) + 1
+                for x in range(low, high):
+                    out[y * grid + x] = 1
+    return out
+
+
+def _uv_overlap(mesh, faces, grid=256):
+    """把外表面和断面分别光栅化到 UV 网格, 返回重叠格子数与断面越界量"""
+    ext_mask = _raster_uv(mesh, faces, False, grid)
+    int_mask = _raster_uv(mesh, faces, True, grid)
+    overlap = sum(1 for a, b in zip(ext_mask, int_mask, strict=True) if a and b)
+    worst = 0.0
+    for face in faces:
+        for uv in uv_of(mesh, face):
+            worst = max(worst, -uv[0], -uv[1], uv[0] - 1.0, uv[1] - 1.0)
+    return overlap, worst
+
+
+def _raster_uv(mesh, faces, want_interior, grid=256):
+    """把 UV 三角形按是否断面光栅化到占用网格"""
+    layer = mesh.uv_layers.active
+    interior_set = set(faces)
+    mesh.calc_loop_triangles()
+    coords = [tuple(round(c, 6) for c in item.uv) for item in layer.data]
+    out = bytearray(grid * grid)
+    for tri in mesh.loop_triangles:
+        if (tri.polygon_index in interior_set) != want_interior:
+            continue
+        points = [coords[loop] for loop in (tri.loops[0], tri.loops[1], tri.loops[2])]
+        ys = [p[1] for p in points]
+        y0 = max(0, int(min(ys) * grid))
+        y1 = min(grid - 1, int(max(ys) * grid) + 1)
+        for y in range(y0, y1 + 1):
+            cy = (y + 0.5) / grid
+            cuts = []
+            for i in range(3):
+                ax, ay = points[i]
+                bx, by = points[(i + 1) % 3]
+                if (ay > cy) != (by > cy):
+                    cuts.append(ax + (cy - ay) * (bx - ax) / (by - ay))
+            cuts.sort()
+            for j in range(0, len(cuts) - 1, 2):
+                low = max(0, int(cuts[j] * grid))
+                high = min(grid - 1, int(cuts[j + 1] * grid)) + 1
+                for x in range(low, high):
+                    out[y * grid + x] = 1
+    return out
+
+
+def _uv_overlap(mesh, source, faces, grid=256):
+    """比较源物体外表面 UV 与蒙皮网格断面 UV 的重叠格数及断面越界量"""
+    ext_mask = _raster_uv(source, [], False, grid)
+    int_mask = _raster_uv(mesh, faces, True, grid)
+    overlap = sum(1 for a, b in zip(ext_mask, int_mask, strict=True) if a and b)
+    worst = 0.0
+    for face in faces:
+        for uv in uv_of(mesh, face):
+            worst = max(worst, -uv[0], -uv[1], uv[0] - 1.0, uv[1] - 1.0)
+    return overlap, worst
+
+
 def case_interior_uv():
-    """断面 UV: 盒投影只写断面, Keep 时不动"""
-    root, _shards = baked_asset(count=8)
-    build_rig(bpy.context, [root], {"interior_uv": "BOX", "interior_uv_scale": 2.0})
+    """断面 UV: 共享图集排在源 UV 方格空闲区, 不覆盖外表面, Keep 时不动"""
+    root, _shards = baked_asset(count=8, source_uv=True)
+    source = asset.source_of(root)
+    build_rig(bpy.context, [root], {"interior_uv": "ATLAS"})
     _armatures, meshes = export_parts(root)
     mesh = meshes[0].data
     faces = interior.interior_faces(mesh)
     check("蒙皮网格带断面标记且有断面", bool(faces), str(len(faces or ())))
     check("有 UV 层", len(mesh.uv_layers) > 0)
-    # 新建的 UV 层里外表面是 Blender 的默认展开, 不是零; 这里核对断面的值等于世界坐标的盒投影
-    worst = 0.0
-    for face in faces:
-        polygon = mesh.polygons[face]
-        axis = max(range(3), key=lambda a: (abs(polygon.normal[a]), -a))
-        first, second = [a for a in range(3) if a != axis]
-        for loop, uv in zip(polygon.loop_indices, uv_of(mesh, face), strict=True):
-            co = mesh.vertices[mesh.loops[loop].vertex_index].co
-            worst = max(worst, abs(uv[0] - co[first] * 2.0), abs(uv[1] - co[second] * 2.0))
-    check("断面 UV 等于世界坐标沿主轴的盒投影", worst < 1e-5, f"最大偏差 {worst:.2e}")
-    build_rig(bpy.context, [root], {"interior_uv": "KEEP"})
-    _armatures, meshes = export_parts(root)
+    overlap, worst = _uv_overlap(mesh, source.data, faces)
+    check("断面 UV 全部在 [0,1] 内", worst <= 1e-6, f"最大越界 {worst:.2e}")
+    check("断面 UV 不覆盖源物体外表面 UV", overlap == 0, f"重叠格子 {overlap}")
+    # 保持模式的独立用例: 源物体没有 UV 时蒙皮网格也不强加 UV 层
+    plain_root, _plain_shards = baked_asset(count=8)
+    build_rig(bpy.context, [plain_root], {"interior_uv": "KEEP"})
+    _armatures, meshes = export_parts(plain_root)
     check("选择保持时不写 UV", len(meshes[0].data.uv_layers) == 0)
 
 

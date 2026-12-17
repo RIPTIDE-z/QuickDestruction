@@ -22,10 +22,7 @@ def build(package):
             for name in extension.namelist()
             if not name.endswith("/")
         }
-    for path in sorted((ROOT / "host").rglob("*.py")):
-        files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
-    files["host/viewer.html"] = (ROOT / "host" / "viewer.html").read_bytes()
-    files["README.md"] = (ROOT / "doc" / "使用说明" / "Agent工作流.md").read_bytes()
+    files["README.md"] = (ROOT / "doc" / "使用说明" / "08-Agent工作流.md").read_bytes()
     files["LICENSE.md"] = (ROOT / "LICENSE.md").read_bytes()
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:

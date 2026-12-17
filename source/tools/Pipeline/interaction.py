@@ -1,13 +1,16 @@
 """交互层 - 顶部资产管线总览面板, 一键更新/按配方重建, 级联回退菜单与彻底清除算子"""
 
+import sys
 from typing import ClassVar
 
+import bpy
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator, Panel
 
 from ...common import asset, busy
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
+from ...framework.agent_config import mcp_config, package_root_for, start_command
 from ...framework.constants import CONTEXT as FRAMEWORK_CONTEXT
 from ...framework.longtask import LongTaskOperator
 from ...framework.operators import ToolOperator
@@ -66,6 +69,55 @@ class QD_PIPELINE_OT_inspect(ToolOperator, Operator):
                     triangles=metrics["triangles"],
                 ),
             )
+
+
+def _agent_launch_paths():
+    """拼出本地 Agent 启动所需的解释器, 启动器和工作区路径
+
+    Blender 上下文不参与路径推导
+    返回 (Python 路径, launch.py 路径, 工作区目录, Blender 路径)
+    """
+    root = package_root_for(__file__)
+    launch = root / "agent" / "launch.py"
+    if not launch.is_file():
+        raise FileNotFoundError(str(launch))
+    # 作业目录放在当前用户的 Blender 配置目录下, 不依赖当前 blend 文件所在路径
+    workspace = bpy.utils.user_resource("CONFIG", path="QuickDestruction/agent-jobs", create=True)
+    return sys.executable, launch, workspace, bpy.app.binary_path
+
+
+class QD_PIPELINE_OT_copy_mcp_config(ToolOperator, Operator):
+    """把可直接粘贴到 MCP 客户端的 JSON 配置复制到剪贴板"""
+
+    bl_idname = "qd_pipeline.copy_mcp_config"
+    bl_label = "Copy MCP Config"
+    bl_description = (
+        "Copy a ready-to-paste MCP client configuration for the local QuickDestruction Agent host"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"INTERNAL"}
+
+    def run(self, context):
+        """生成并复制 MCP 配置 JSON"""
+        python, launch, workspace, blender = _agent_launch_paths()
+        context.window_manager.clipboard = mcp_config(python, launch, workspace, blender)
+        return tr_report(CONTEXT, "Copied MCP configuration to clipboard")
+
+
+class QD_PIPELINE_OT_copy_start_command(ToolOperator, Operator):
+    """把可直接粘贴到 PowerShell 运行的 Agent 启动命令复制到剪贴板"""
+
+    bl_idname = "qd_pipeline.copy_start_command"
+    bl_label = "Copy Start Command"
+    bl_description = "Copy a PowerShell command that starts the local QuickDestruction Agent host"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"INTERNAL"}
+
+    def run(self, context):
+        """生成并复制 Agent 启动命令"""
+        python, launch, workspace, blender = _agent_launch_paths()
+        context.window_manager.clipboard = start_command(python, launch, workspace, blender)
+        return tr_report(CONTEXT, "Copied Agent start command to clipboard")
 
 
 class QD_PIPELINE_OT_update(LongTaskOperator, Operator):
@@ -350,3 +402,6 @@ class QD_PIPELINE_PT_main(ToolPanel, Panel):
         row = layout.row()
         row.enabled = bool(roots or recipe_sources) and not running
         row.operator(QD_PIPELINE_OT_purge.bl_idname, icon="TRASH")
+        agent_row = layout.row(align=True)
+        agent_row.operator(QD_PIPELINE_OT_copy_mcp_config.bl_idname, icon="COPYDOWN")
+        agent_row.operator(QD_PIPELINE_OT_copy_start_command.bl_idname, icon="CONSOLE")

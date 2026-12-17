@@ -5,8 +5,7 @@ import hashlib
 import shutil
 from pathlib import Path
 
-from source.domain.intent import frame_file
-
+from ..domain.intent import frame_file
 from .contracts import Fault, builtins_for
 from .runtime import launch, published, reconcile, worker
 from .storage import TTL, decode, digest, read, uid
@@ -411,12 +410,13 @@ class Service:
             raise Fault("NOT_PUBLISHED", "Animation review has not been published")
         intent = read(folder / "publish_intent.json")
         manifest = folder / "published" / "manifest.json"
-        if name not in intent["files"]:
+        key = f"frames/{name}"
+        if key not in intent["files"]:
             raise Fault("INVALID_PARAMETER", "Frame or angle is outside this review")
         data = _verified_json(manifest, intent["manifest"])
-        path = manifest.parent / name
+        path = manifest.parent / "frames" / name
         details = {**data["samples"][str(args["frame"])], **data["frames"][name]}
-        if details["sha256"] != intent["files"][name]:
+        if details["sha256"] != intent["files"][key]:
             raise Fault("CONTENT_CHANGED", "Frame manifest changed")
         return self._image(path, {**details, "image_status": "verified"})
 
@@ -534,10 +534,30 @@ class Service:
         args 含 artifact_ref, request_key 与可选 check_profile
         返回 作业引用与当前状态
         """
-        row = self.store.job(job_ref=args["artifact_ref"])
+        ref = args["artifact_ref"]
+        try:
+            row = self.store.job(job_ref=ref)
+        except Fault as error:
+            if error.code == "UNKNOWN_JOB":
+                raise Fault(
+                    "NOT_PUBLISHED",
+                    "qd_verify requires an artifact_ref from a successful published job",
+                ) from error
+            raise
         if row["state"] != "succeeded" or not row["plan"]:
-            raise Fault("NOT_PUBLISHED", "A published model is required")
-        published(self.store, args["artifact_ref"])
+            raise Fault(
+                "NOT_PUBLISHED",
+                "qd_verify requires an artifact_ref from a successful published job",
+            )
+        try:
+            published(self.store, ref)
+        except Fault as error:
+            if error.code in {"NOT_MODEL", "CONTENT_CHANGED"}:
+                raise Fault(
+                    "NOT_PUBLISHED",
+                    "qd_verify requires an artifact_ref from a successful published job",
+                ) from error
+            raise
         return self.submit(args)
 
     def cancel(self, args):

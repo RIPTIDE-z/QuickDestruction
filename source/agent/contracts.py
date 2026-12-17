@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from source.domain.intent import (
+from ..domain.intent import (
     EXTRA,
     PARAMETERS,
     ROLE_FIELDS,
@@ -507,7 +507,7 @@ def builtins_for(service):
             service.verify,
             JOB_RESULT,
             "qd_verify",
-            "独立重开已发布作品重新测量。不能改动原作品。",
+            "独立重开已发布作品重新测量。artifact_ref 必须是成功发布作业返回的成果引用, 不能传 qd_inspect 的资产引用。不能改动原作品。",
             {
                 "artifact_ref": REF,
                 "request_key": KEY,

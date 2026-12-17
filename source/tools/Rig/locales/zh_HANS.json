@@ -7,7 +7,6 @@
     "Bone \"{name}\" has a name that is too long or not ASCII": "骨骼“{name}”的名字过长或含有非 ASCII 字符",
     "Bones per Mesh": "每段网格骨骼数",
     "Bones per Skeleton": "每个骨架骨骼数",
-    "Box Projection": "盒投影",
     "Build Rig": "构建绑定",
     "Build cancelled; the scene was restored": "已取消构建，场景已恢复",
     "Build the rig first": "请先构建绑定",
@@ -18,7 +17,6 @@
     "Clear Rig": "清除绑定",
     "Cleared rigs for {count} assets": "已清除 {count} 个资产的绑定",
     "Checked {count} rigs: {summary}": "已检查 {count} 个绑定：{summary}",
-    "Interior UV": "断面 UV",
     "Keep": "保持不变",
     "Mesh \"{name}\" uses {count} bones, above the limit of {limit}": "网格“{name}”用了 {count} 根骨骼，超过上限 {limit}",
     "No problems found": "没有发现问题",
@@ -37,7 +35,6 @@
     "The rig is outdated; build it again": "绑定已过期，请重新构建",
     "The shards of \"{name}\" have no interior marker, so the cut faces got no UV": "“{name}”的碎块没有断面标记，断面没有生成 UV",
     "The skinned mesh differs from the shard animation by {error:.2e} at frame {frame}": "蒙皮网格在第 {frame} 帧与碎块动画相差 {error:.2e}",
-    "UV Scale": "UV 缩放",
     "{armatures} skeletons, {meshes} meshes, {bones} bones, {static} still shards": "{armatures} 个骨架，{meshes} 段网格，{bones} 根骨骼，{static} 块静止碎块",
     "{count} more problems": "还有 {count} 个问题",
     "{current} of {count} assets have current rigs": "{count} 个资产中有 {current} 个绑定输入未变",
@@ -64,7 +61,10 @@
     "The source object of \"{name}\" was deleted; merging anchored shards needs it": "资产“{name}”的源物体已被删除；合并锚定碎块需要它",
     "Merging the anchored shards of {name} produced no geometry": "合并“{name}”的锚定碎块没有得到任何几何",
     "A shard has a zero scale; fix its rest pose before building the rig": "有碎块的缩放为 0, 请先修正它的静止姿态再构建绑定",
-    "The shards show up after the last simulated frame; lower the show frame and build again": "碎块出现帧晚于模拟的最后一帧, 请调早出现帧后重新构建"
+    "The shards show up after the last simulated frame; lower the show frame and build again": "碎块出现帧晚于模拟的最后一帧, 请调早出现帧后重新构建",
+    "Interior UV": "断面 UV",
+    "Shared Atlas": "共享断面图集",
+    "UV Scale": "UV 缩放"
   },
   "tooltips": {
     "Build a skeleton and skinned meshes from the baked simulation of the selected assets; press Esc to cancel and restore the scene": "根据选中资产烘焙好的模拟建立骨架与蒙皮网格；按 Esc 取消并恢复场景",
@@ -72,14 +72,11 @@
     "Remove the built skeleton, skinned meshes and export records of the selected assets while keeping the baked simulation": "删除所选资产已构建的骨架、蒙皮网格与导出记录，保留烘焙好的模拟成果",
     "Merge the anchored and excluded shards, the ones the physics settings or driver zones keep in place, into one piece that is the unbroken source object itself, without seams, bound to the root bone (the still bone in Swap from Intact). Needs a simulation baked with this version.": "把被物理设置或驱动区域固定住的锚定与排除碎块合并成一整块：它就是未破碎的源物体本身，没有接缝，绑定在 root 骨骼上（原物体切换时是 still 骨骼）。需要用这个版本烘焙的模拟成果。",
     "Largest turn of a shard that still counts as standing still.": "碎块转动不超过这个角度仍算静止。",
-    "Leave the UVs of the interior faces as they are.": "断面的 UV 保持原样。",
     "Most bones, including the root, one skeleton may have; shards beyond it go to extra skeletons exported to separate files. 0 is no limit.": "一个骨架最多的骨骼数（含 root）；超出的碎块放进额外的骨架，导出成单独的文件。0 表示不限。",
     "Most bones, including the root, one skinned mesh may use; the mesh is split into several when needed. 0 is no limit.": "一段蒙皮网格最多使用的骨骼数（含 root）；需要时网格会拆成多段。0 表示不限。",
-    "Project the interior faces onto the axis their normal points along.": "把断面按法线所指的主轴投影。",
     "Shards that never move farther than this and never turn more than Still Angle count as still: they get no animation keys, and no bone either when Bind Still Shards is off.": "移动不超过这个距离、转动不超过静止角度的碎块算作静止：没有动画关键帧；关闭“绑定静止碎块”时也没有骨骼。",
     "Give the shards that never move, such as anchored ones, a bone too, so the skeleton has one bone per shard whichever shards move in the simulation, and animations of different simulations can share it. Still bones carry no keys and stay at their rest pose. Off gives them no bone: they are merged into the root, or into the still bone in Swap from Intact, which makes a smaller skeleton.": "给从不移动的碎块（例如被锚定的）也绑上骨骼，骨架每块碎块一根骨骼，与模拟里哪些碎块会动无关，不同模拟的动画可以共用它。静止骨骼没有关键帧，停在静止姿态。关闭后它们没有骨骼：并入 root，原物体切换时并入 still 骨骼，骨架更小。",
-    "UV length per unit of distance for the box projection.": "盒投影时每单位距离对应的 UV 长度。",
-    "UVs for the faces created by cutting, so a material can be put on them in the engine.": "给切割新生成的断面生成 UV，便于在引擎里单独铺材质。",
+    "UVs for the faces created by cutting, so a material can be put on them in the engine.": "为切割新生成的断面生成 UV，便于在引擎里给断面单独铺材质。",
     "Export only the shards, visible from the first frame.": "只导出碎块，从第一帧起可见。",
     "What the exported animation shows before the shards start moving.": "导出的动画在碎块开始运动前显示什么。",
     "Also export the source object, in two files: Idle, a still loop showing only the source object, and Destruction, where the source object hides at its hide frame and the shards show from their show frame.": "同时导出源物体，分成两个文件：待机，只显示源物体的静止循环；破碎，源物体在隐藏帧隐藏，碎块从出现帧起显示。",
@@ -88,6 +85,9 @@
     "Frame of the Destruction animation from which the source object is scaled down to the hidden scale. At or before the start of the bake it is hidden from the first frame.": "破碎动画里源物体从这一帧起缩到隐藏缩放。不晚于烘焙起始帧时，源物体从第一帧起就隐藏。",
     "Refuse to build when the asset or material names contain characters outside ASCII, which some game engines cannot import; the export checks the file and object names again.": "资产名或材质名含有 ASCII 以外的字符时拒绝构建，部分游戏引擎无法导入这类名称；导出时还会再检查文件名与物体名。",
     "Scale of the hidden part in Swap from Intact: the shards before their show frame and the source object from its hide frame. Some engines, such as Unreal, do not accept a scale of zero.": "原物体切换时被隐藏部分的缩放：出现帧之前的碎块与隐藏帧起的源物体。部分引擎（例如虚幻引擎）不接受 0 缩放。",
-    "Length in frames of the Idle animation, a still loop that shows only the source object while the shards stay hidden.": "待机动画的长度（帧）：只显示源物体、碎块保持隐藏的静止循环。"
+    "Length in frames of the Idle animation, a still loop that shows only the source object while the shards stay hidden.": "待机动画的长度（帧）：只显示源物体、碎块保持隐藏的静止循环。",
+    "Leave the UVs of the interior faces as they are.": "断面的 UV 保持原样。",
+    "Project the interior faces along their normal axes and pack them into the free area of the source UV square, never overlapping the exterior UVs.": "按法线主轴投影断面，并把所有断面一起排进源 UV 方格中未被外表面占用的空闲区域，不覆盖外表面 UV。",
+    "Maximum UV length per unit of distance for the shared interior atlas; the packer uses the largest scale that fits the free UV area.": "共享断面图集中每单位距离允许的最大 UV 长度；打包器会在能放进空闲区域的前提下取最大缩放。"
   }
 }

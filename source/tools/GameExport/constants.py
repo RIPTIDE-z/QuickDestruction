@@ -33,7 +33,7 @@ FBX_FIXED = {
 FBX_STATIC = {**FBX_FIXED, "object_types": {"MESH"}, "bake_anim": False}
 
 # 引擎预设: 标识 -> (前向轴, 上方向轴, 缩放选项, 全局缩放)
-# 这些取值是各引擎常用的导出设置, 还没有在目标引擎里逐项验证; 验证清单见 doc/使用说明/GameExport.md
+# 这些取值是各引擎常用的导出设置, 还没有在目标引擎里逐项验证; 验证清单见 doc/使用说明/07-游戏导出.md
 ENGINE_PRESETS = {
     "GENERIC": ("-Z", "Y", "FBX_SCALE_NONE", 1.0),
     "UNREAL": ("-Y", "Z", "FBX_SCALE_UNITS", 1.0),

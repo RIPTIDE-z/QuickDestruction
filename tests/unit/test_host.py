@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from host.contracts import Fault, Tool
-from host.mcp import NS, VERSION, dispatch
-from host.runtime import checked_manifest, reconcile
-from host.service import Service
-from host.storage import Store, decode, digest, save
+from source.agent.contracts import Fault, Tool
+from source.agent.mcp import NS, VERSION, dispatch
+from source.agent.runtime import checked_manifest, reconcile
+from source.agent.service import Service
+from source.agent.storage import Store, decode, digest, save
 
 LOG = logging.getLogger(__name__)
 
@@ -126,6 +126,31 @@ def test_reconcile(tmp_path):
     )
     assert reconcile(store, row)["state"] == "succeeded"
     model.write_bytes(b"modified")
+    with pytest.raises(Fault, match="changed"):
+        checked_manifest(store, ref)
+
+
+def test_frames_subfolder_manifest(tmp_path):
+    """逐帧图像发布在 frames 子目录时, 清单核对须接受这个布局并拒绝缺图"""
+    store = Store(tmp_path)
+    ref, _ = store.accept({"request_key": "frames", "plan_ref": store.put("plan", {}, 60)})
+    folder = tmp_path / ref / "published"
+    (folder / "frames").mkdir(parents=True)
+    frame = folder / "frames" / "front_000000.png"
+    frame.write_bytes(b"png")
+    index = folder / "index.html"
+    index.write_text("<html>viewer</html>", encoding="utf-8")
+    result = {"job_ref": ref, "verification": "passed", "publication": "published"}
+    save(folder / "manifest.json", {"result": result})
+    save(
+        folder.parent / "publish_intent.json",
+        {
+            "manifest": digest(folder / "manifest.json"),
+            "files": {"frames/front_000000.png": digest(frame), "index.html": digest(index)},
+        },
+    )
+    assert checked_manifest(store, ref)["result"] == result
+    frame.unlink()
     with pytest.raises(Fault, match="changed"):
         checked_manifest(store, ref)
 

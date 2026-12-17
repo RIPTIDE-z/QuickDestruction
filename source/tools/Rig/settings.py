@@ -152,7 +152,7 @@ PROPERTY_SPECS = {
             "default": 0,
         },
     ),
-    # 断面 UV 的处理方式
+    # 断面 UV 的处理方式: 共享断面图集或保持不变
     "interior_uv": (
         "EnumProperty",
         {
@@ -160,22 +160,24 @@ PROPERTY_SPECS = {
             "items": (
                 ("KEEP", "Keep", "Leave the UVs of the interior faces as they are."),
                 (
-                    "BOX",
-                    "Box Projection",
-                    "Project the interior faces onto the axis their normal points along.",
+                    "ATLAS",
+                    "Shared Atlas",
+                    "Project the interior faces along their normal axes and pack them into "
+                    "the free area of the source UV square, never overlapping the exterior UVs.",
                 ),
             ),
-            "default": "BOX",
+            "default": "ATLAS",
             "description": "UVs for the faces created by cutting, so a material can be put on "
             "them in the engine.",
         },
     ),
-    # 盒投影时每单位距离对应的 UV 长度
+    # 共享断面图集每布景单位对应的最大 UV 长度
     "interior_uv_scale": (
         "FloatProperty",
         {
             "name": "UV Scale",
-            "description": "UV length per unit of distance for the box projection.",
+            "description": "Maximum UV length per unit of distance for the shared interior "
+            "atlas; the packer uses the largest scale that fits the free UV area.",
             "min": 0.001,
             "soft_max": 10.0,
             "default": 1.0,
@@ -204,13 +206,13 @@ def _swapping(values):
     return values.rig_mode == SWAP
 
 
-def _box_projection(values):
-    """UV 缩放只在盒投影时生效
+def _atlas(values):
+    """UV 缩放只在共享断面图集时生效
 
     values 参数组
     返回 生效为真
     """
-    return values.interior_uv == "BOX"
+    return values.interior_uv == "ATLAS"
 
 
 # 参数的生效条件: 字段名 -> 条件函数; 条件不成立时界面置灰但仍可编辑
@@ -219,7 +221,7 @@ ACTIVE_WHEN = {
     "idle_length": _swapping,
     "intact_hide_frame": _swapping,
     "shards_show_frame": _swapping,
-    "interior_uv_scale": _box_projection,
+    "interior_uv_scale": _atlas,
 }
 
 # 改变产物的字段: 它们变了绑定就该重建, 记在绑定记录里与面板比较; 名字限制只决定拒绝与否, 不在其中
