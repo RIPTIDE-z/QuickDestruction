@@ -1,6 +1,8 @@
 {
   "locale": "zh_HANS",
   "interface": {
+    "Missing skinned geometry at frame {frame}": "第 {frame} 帧缺少蒙皮几何",
+    "Invalid FBX pose at frame {frame}": "第 {frame} 帧的 FBX 姿态无效",
     "FBX export did not produce a valid file: {path}": "FBX 导出未生成有效文件：{path}",
     "-X": "-X",
     "-Y": "-Y",

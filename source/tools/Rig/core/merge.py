@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 import bpy
 
-from ..constants import FACE_SHARD_ATTRIBUTE, SHARD_ATTRIBUTE, VERTEX_ATTRIBUTE
+from ....common.shards import FACE_SHARD_ATTRIBUTE
+from ..constants import SHARD_ATTRIBUTE, VERTEX_ATTRIBUTE
 
 
 @dataclass(frozen=True)

@@ -23,6 +23,9 @@ REST_MARK = "_qd_rest"
 ORIGIN_SHIFT_MARK = "_qd_origin_shift"
 # 手动固定标记: 为真时碎块在模拟中始终锚定不动, 作为被动刚体参与碰撞
 PINNED_MARK = "_qd_pinned"
+# 蒙皮网格上记录来源的整数属性: 面所属的碎块序号, 面域
+FACE_SHARD_ATTRIBUTE = "qd_shard_face"
+
 # 碎块网格上的断面面属性: 布尔型, 面域, 为真的面是切割时新生成的内部断面; 下游据此给断面铺 UV 与材质
 INTERIOR_ATTRIBUTE = "qd_interior"
 # 碎块网格上的断面已展开标记: 布尔型, 面域, 为真的断面已经有自己的 UV (例如按 UV 岛拆分时展开的侧壁长条),

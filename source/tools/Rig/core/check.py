@@ -11,11 +11,11 @@ from mathutils import Matrix
 
 from ....common import asset
 from ....common.names import first_non_ascii
+from ....common.shards import FACE_SHARD_ATTRIBUTE
 from ....common.status import CURRENT, rig_status
 from ....common.translate import tr_report
 from ..constants import (
     CONTEXT,
-    FACE_SHARD_ATTRIBUTE,
     SETTLE_SECONDS,
     SHARD_ATTRIBUTE,
     VERIFY_TOLERANCE,
@@ -425,7 +425,7 @@ def measure_skin(context, root, frames):
     context Blender 上下文
     root 资产根集合
     frames 要核对的帧号列表
-    返回 (最大误差, 最大误差所在帧)
+    返回 SkinMeasurement, 包含每帧最大误差和每帧有效顶点数
     """
     items = asset.shards_of(root)
     _armatures, meshes = export_objects(root)
@@ -437,7 +437,7 @@ def measure_skin(context, root, frames):
     mapping = _mapping(meshes)
     count = _validate_mapping(mapping, items, record)
     scene = context.scene
-    original = scene.frame_current
+    original = scene.frame_current, scene.frame_subframe
     worst, worst_frame = 0.0, frames[0]
     errors = {}
     try:
@@ -471,7 +471,7 @@ def measure_skin(context, root, frames):
             errors[frame] = frame_max
     finally:
         # 无论成败都回到原来的帧, 核对不应改变用户的时间轴位置
-        scene.frame_set(original)
+        scene.frame_set(original[0], subframe=original[1])
     return SkinMeasurement(worst, worst_frame, frames, count, errors)
 
 

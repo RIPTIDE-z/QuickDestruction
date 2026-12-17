@@ -6,18 +6,27 @@ from ...common import asset, busy
 from ...common.names import first_non_ascii
 from ...common.status import CURRENT, rig_status
 from ...framework.pipeline import STAGE_EXPORT
+from .constants import ANIM_RANGE_FULL
 from .core import fbx
+from .core.fbx import action_coverage, hierarchy, sample_pose
 from .errors import ExportError
 from .settings import SCHEMA, complete_config
 
 __all__ = (
+    "ANIM_RANGE_FULL",
+    "ExportError",
     "Progress",
+    "action_coverage",
     "clear_export",
     "existing_files",
     "export_fbx",
     "export_paths",
     "export_steps",
+    "hierarchy",
     "needs_directory",
+    "sample_export",
+    "sample_pose",
+    "verification_targets",
 )
 
 STALE_MESSAGE = "The rig is outdated; build it again"
@@ -36,6 +45,29 @@ class Progress(NamedTuple):
 def _values(config):
     """补全引擎联动后校验并得到只读参数值"""
     return SCHEMA.resolve(complete_config(config))
+
+
+def verification_targets(root, config, *, all_frames=False):
+    """按导出时相同的配方解析规则冻结回读目标
+
+    root 资产根集合
+    config 导出阶段配置
+    all_frames 是否逐帧比对骨骼形变和蒙皮边界
+    返回 文件名到预期骨骼层级、帧范围和采样帧的映射
+    """
+    return fbx.verification_targets(root, _values(config), all_frames)
+
+
+def sample_export(context, root, config, files):
+    """临时切换导出动作采集期望姿态, 结束后恢复原动作、槽位和时间
+
+    context Blender 上下文
+    root 资产根集合
+    config 导出阶段配置
+    files 已冻结的文件核验目标
+    返回 文件名到逐帧姿态样本的映射
+    """
+    return fbx.sample_export(context, root, _values(config), files)
 
 
 def existing_files(root, config):

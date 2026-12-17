@@ -20,8 +20,7 @@ from ..common.status import (
     simulation_status,
 )
 from ..domain.intent import VIEWS, frame_file
-from ..tools.Rig.constants import FACE_SHARD_ATTRIBUTE
-from ..tools.Rig.core.check import measure_skin, skin_tolerance
+from ..tools.Rig.api import skin_samples
 
 
 def _roots(request):
@@ -185,7 +184,7 @@ def _set_mesh(obj, evaluated, graph, palette):
     mesh.materials.clear()
     for mat in palette:
         mesh.materials.append(mat)
-    origins = evaluated.data.attributes.get(FACE_SHARD_ATTRIBUTE)
+    origins = evaluated.data.attributes.get(shards.FACE_SHARD_ATTRIBUTE)
     for face in mesh.polygons:
         face.material_index = (
             max(0, origins.data[face.index].value) % len(palette) if len(palette) > 1 else 0
@@ -280,7 +279,7 @@ def _pose(objects, copies, scene, graph):
         evaluated = source.evaluated_get(graph)
         if index >= len(copies):
             # 合并后的蒙皮网格按来源面着色, 整体底座没有碎块编号
-            origins = source.data.attributes.get(FACE_SHARD_ATTRIBUTE)
+            origins = source.data.attributes.get(shards.FACE_SHARD_ATTRIBUTE)
             count = min(64, 1 + max((v.value for v in origins.data), default=0)) if origins else 1
             collision = drivers.role_of(source) == drivers.COLLIDER
             palette = [_color(index + i, collision) for i in range(max(1, count))]
@@ -439,22 +438,8 @@ def _skin_checks(context, roots, plan):
     results = {frame: [] for frame in _frames(plan)}
     if plan["subject"] == "rig":
         for root in roots:
-            record = asset.rig_record(root)
-            visible = [
-                f for f in results if record.get("show_frame") is None or f >= record["show_frame"]
-            ]
-            if not visible:
-                continue
-            sample = measure_skin(context, root, visible)
-            for frame in visible:
-                results[frame].append(
-                    {
-                        "asset_ref": shards.asset_of(root),
-                        "error_bu": sample.errors_by_frame[frame],
-                        "vertices": sample.vertices_per_frame,
-                        "tolerance_bu": skin_tolerance(record),
-                    }
-                )
+            for frame, sample in skin_samples(context, root, results).items():
+                results[frame].append({"asset_ref": shards.asset_of(root), **sample})
     return results
 
 

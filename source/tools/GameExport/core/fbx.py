@@ -5,6 +5,7 @@
 无论成败结束时都还原
 """
 
+import math
 import re
 from pathlib import Path
 from typing import NamedTuple
@@ -13,6 +14,7 @@ import bpy
 from mathutils import Matrix
 
 from ....common import asset
+from ....common.blender_context import evaluated_mesh
 from ....common.names import material_names
 from ....common.transaction import MutationLog
 from ..constants import (
@@ -350,6 +352,132 @@ def _use_action(armature, action, log):
     # 换上动作时 Blender 按上次的槽位名找槽位, 找不到时取它唯一的槽位
     if data.action_slot is None and action.slots:
         data.action_slot = action.slots[0]
+
+
+def hierarchy(armature):
+    """记录骨架的骨骼父子关系用于回读对照
+
+    armature 骨架物体
+    返回 {骨骼名: 父骨骼名或 None}
+    """
+    return {bone.name: bone.parent.name if bone.parent else None for bone in armature.data.bones}
+
+
+def verification_targets(root, values, all_frames):
+    """按实际导出分段生成文件名、骨骼层级和文件内核验帧
+
+    root 资产根集合
+    values 已解析的导出参数
+    all_frames 为真时逐帧核对, 否则取首中末帧
+    返回 各文件的核验目标, 静态终局文件无骨架和动作
+    """
+    files = {}
+    for take in takes(root, values):
+        files[take.path.name] = {
+            "bones": hierarchy(take.armature),
+            "sample_frames": [
+                f - take.shift
+                for f in (
+                    range(take.frames[0], take.frames[1] + 1)
+                    if all_frames
+                    else sorted({*take.frames, sum(take.frames) // 2})
+                )
+            ],
+            "frames": [f - take.shift for f in take.frames],
+        }
+    if values.export_final_pose:
+        files[final_pose_path(root, values).name] = {"bones": {}, "frames": []}
+    return files
+
+
+def sample_pose(context, rig, meshes, frame):
+    """在指定帧求值骨骼形变和蒙皮边界, 调用方负责恢复现场
+
+    context Blender 上下文
+    rig 待测骨架
+    meshes 从属于该骨架的蒙皮网格序列
+    frame 要求值的整数帧
+    返回 按骨骼名排列的世界形变矩阵和蒙皮世界包围盒的平铺分量
+    """
+    context.scene.frame_set(frame)
+    graph = context.evaluated_depsgraph_get()
+    evaluated = rig.evaluated_get(graph)
+    world = evaluated.matrix_world
+    inverse = world.inverted()
+    sample = []
+    for bone in sorted(evaluated.pose.bones, key=lambda b: b.name):
+        deform = world @ bone.matrix @ bone.bone.matrix_local.inverted() @ inverse
+        sample.extend(v for row in deform for v in row)
+    low = [math.inf] * 3
+    high = [-math.inf] * 3
+    for obj in meshes:
+        with evaluated_mesh(obj, graph) as (current, mesh):
+            if mesh is None or not mesh.polygons:
+                raise ExportError("Missing skinned geometry at frame {frame}", frame=frame)
+            matrix = current.matrix_world
+            for vertex in mesh.vertices:
+                for axis, value in enumerate(matrix @ vertex.co):
+                    # min 和 max 可能忽略 NaN, 必须在汇总顶点之前拒绝无效坐标
+                    if not math.isfinite(value):
+                        raise ExportError("Invalid FBX pose at frame {frame}", frame=frame)
+                    low[axis] = min(low[axis], value)
+                    high[axis] = max(high[axis], value)
+    values = sample + low + high
+    if not sample or not all(map(math.isfinite, values)):
+        raise ExportError("Invalid FBX pose at frame {frame}", frame=frame)
+    return values
+
+
+def sample_export(context, root, values, files):
+    """在导出前采集各抽样帧的期望姿态与蒙皮世界包围盒
+
+    context Blender 上下文
+    root 资产根集合
+    values 已解析的导出参数
+    files 待导出文件名到抽样帧与骨骼映射的字典
+    返回 {文件名: {帧号字符串: 样本向量}}
+    """
+    _, meshes = export_objects(root)
+    result = {}
+    for take in takes(root, values):
+        log = MutationLog()
+        original = context.scene.frame_current, context.scene.frame_subframe
+        try:
+            if take.action is not None:
+                _use_action(take.armature, take.action, log)
+            members = [m for m in meshes if m.parent == take.armature]
+            result[take.path.name] = {
+                str(f): sample_pose(context, take.armature, members, f + take.shift)
+                for f in files[take.path.name]["sample_frames"]
+            }
+        finally:
+            log.undo()
+            context.scene.frame_set(original[0], subframe=original[1])
+    return result
+
+
+def action_coverage(action, frames):
+    """检查禁用精简的 FBX 导入动作是否逐整数帧完整
+
+    action 导入的动作, 静态文件为 None
+    frames 导入动作的首末帧, 无动作时为空列表
+    返回 每个通道均完整且有限时为真, 静态文件无动作时也为真
+    """
+    if not action:
+        return not frames
+    if len(frames) != 2 or frames[0] > frames[1]:
+        return False
+    curves = _action_curves(action)
+    first, last = frames
+    return bool(curves) and all(
+        not c.mute
+        and len(c.keyframe_points) == last - first + 1
+        and all(
+            abs(p.co.x - first - i) < 1e-4 and math.isfinite(p.co.y)
+            for i, p in enumerate(c.keyframe_points)
+        )
+        for c in curves
+    )
 
 
 def _select(context, objects, active):

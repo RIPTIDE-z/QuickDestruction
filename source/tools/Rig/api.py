@@ -6,7 +6,15 @@ from .core.build import Progress, RigResult
 from .core.build import build_steps as _build_steps
 from .settings import SCHEMA
 
-__all__ = ("Progress", "RigResult", "build_rig", "build_rig_steps", "check", "clear_rig")
+__all__ = (
+    "Progress",
+    "RigResult",
+    "build_rig",
+    "build_rig_steps",
+    "check",
+    "clear_rig",
+    "skin_samples",
+)
 
 
 def build_rig_steps(context, roots, config):
@@ -48,3 +56,29 @@ def check(context, root, config, sample_frames=3):
     busy.ensure_idle()
     asset.validate([root])
     return _check.check_rig(context, root, SCHEMA.resolve(config), sample_frames)
+
+
+def skin_samples(context, root, frames):
+    """只返回请求范围内可见碎块的逐帧蒙皮测量, 无映射时由测量器报错
+
+    context Blender 上下文
+    root 已绑定的资产根集合
+    frames 要审阅的整数帧序列
+    返回 帧号到最大误差、有效顶点数与允许误差的映射, 距离单位为 Blender 单位
+    """
+    record = asset.rig_record(root)
+    show = record.get("show_frame")
+    visible = [frame for frame in frames if show is None or frame >= show]
+    if not visible:
+        return {}
+    result = _check.measure_skin(context, root, visible)
+    tolerance = _check.skin_tolerance(record)
+    # 内部检查可能补测出现帧, 不能把区间外的测量算作本段的覆盖
+    return {
+        frame: {
+            "error_bu": result.errors_by_frame[frame],
+            "vertices": result.vertices_per_frame,
+            "tolerance_bu": tolerance,
+        }
+        for frame in visible
+    }

@@ -57,6 +57,7 @@ flowchart TB
 
 - 依赖方向为 `tools -> framework -> common -> domain`；工具也可以直接调用 `common`、`application` 和 `domain`。`blender` 是适配层，调用 `common`、`application`、`framework` 以及各工具 API，`application` 依赖 `domain`。`domain`、`application` 不导入 `bpy`、`mathutils` 或具体工具。
 - 工具之间不互相导入，跨工具数据经由 `common` 契约读写并保存在 `.blend` 数据块上。
+- `blender` 通过各工具的 `api.py` 调用业务功能。以 FBX 为例，适配层控制作业目录、跨进程样本预算和独立文件导入，GameExport 负责选择动作、求值姿态和核对曲线覆盖。绑定审阅从 Rig 获取逐帧可比顶点数、误差和容差。适配层不读取工具私有函数或内部常量。
 - 验收观测器随所属工具放在 `tools/<Tool>/observations.py`，`tool.py` 只引用本工具的观测声明；`blender` 不再被 `tools` 反向导入。运行期由 `application.review.assemble` 把各阶段声明和依赖图组合成 `Reviewer`。
 - `tests/unit/test_guards.py` 用 AST 守卫以下约束：工具包中不出现 `_qd_` 字面量；工具之间不互相导入；`common` 不导入 `framework` 或 `tools`；`framework` 不导入 `tools`、`application` 或 `blender`；`tools` 不导入 `blender`；`domain` 和 `application` 不接触 Blender 适配器。
 - 纯参数与纯计算模块（`schema`、`shards`、`impulse`、`ballistics`、`drivers` 的规格与快照、各工具 `settings`）顶层不导入 Blender，可用 `pytest` 脱离 Blender 直接测试。

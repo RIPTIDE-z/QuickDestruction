@@ -27,8 +27,6 @@ IDLE_SUFFIX = "_Idle"
 SHARD_ATTRIBUTE = "qd_shard"
 # 蒙皮网格上记录来源的整数属性: 顶点在碎块里的原序号, 点域
 VERTEX_ATTRIBUTE = "qd_vertex"
-# 蒙皮网格上记录来源的整数属性: 面所属的碎块序号, 面域
-FACE_SHARD_ATTRIBUTE = "qd_shard_face"
 
 # 构建时抽样校验蒙皮顶点的帧数上限: 首尾加上均匀取的若干帧; 测试里按全部帧校验
 VERIFY_FRAMES = 6
