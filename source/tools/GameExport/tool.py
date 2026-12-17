@@ -3,16 +3,17 @@
 from pathlib import Path
 
 from ...common.status import export_status
-from ...domain.evidence import Probe, Rule
+from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
 from ...framework.pipeline import STAGE_EXPORT
-from .api import clear_export_unlocked, export_steps, observe_export
+from .api import clear_export_unlocked, export_steps
 from .constants import TOOL_ID
 from .interaction import SUBPANELS, QD_GAME_EXPORT_OT_export, QD_GAME_EXPORT_PT_main
+from .observations import FILES
 from .settings import SCHEMA, complete_config
 
 STAGE = StageSpec(
-    probes=(Probe("files", observe_export, ("export_complete",)),),
+    probes=(FILES,),
     rules=(Rule("export_complete", "eq", True, "INCOMPLETE_EXPORT"),),
     stage_id=STAGE_EXPORT,
     needs=("rig",),

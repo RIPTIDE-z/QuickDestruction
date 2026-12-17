@@ -22,15 +22,26 @@ class Fault(Exception):
     """可交给调用者的错误, 不回传本地路径和堆栈"""
 
     def __init__(self, code, message):
+        """构造一条只含错误码与消息的业务错误
+
+        code 稳定的错误码字符串
+        message 给调用者看的简短说明, 不含本地路径
+        """
         self.code = code
         super().__init__(message)
 
     def response(self):
+        """转为可序列化的错误字典
+
+        返回 {"code": 错误码, "message": 说明}
+        """
         return {"code": self.code, "message": str(self)}
 
 
 @dataclass(frozen=True)
 class Tool:
+    """一个面向模型的任务工具声明: 处理器, 必需输出类型与输入字段约束"""
+
     handle: Callable
     returns: dict
     name: str
@@ -39,6 +50,10 @@ class Tool:
     optional: tuple = ()
 
     def definition(self):
+        """生成 MCP tools/list 使用的工具定义
+
+        返回 含名称, 描述, 输出结构与输入结构的字典
+        """
         required = [key for key in self.fields if key not in self.optional]
         return {
             "name": self.name,
@@ -95,6 +110,12 @@ class Tool:
 
 
 def _valid(field, value):
+    """按字段声明校验单个输入值, 不做隐式类型转换
+
+    field 字段声明字典
+    value 外部传入的原始值
+    返回 通过为真
+    """
     if "enum" in field:
         return any(type(value) is type(item) and value == item for item in field["enum"])
     match field["type"]:
@@ -167,6 +188,12 @@ DRIVER = {
 
 
 def _object(properties, *required):
+    """构造不接受额外字段的对象结构
+
+    properties 字段到结构的映射
+    required 必须出现的字段名
+    返回 JSON 结构字典
+    """
     return {
         "type": "object",
         "properties": properties,
@@ -265,6 +292,11 @@ BUILD = {
 
 
 def _response(fields):
+    """把必需输出字段名与类型转成输出结构
+
+    fields 字段名到类型名的映射
+    返回 含 required 与 properties 的字典
+    """
     return {
         "required": list(fields),
         "properties": {key: {"type": kind} for key, kind in fields.items()},

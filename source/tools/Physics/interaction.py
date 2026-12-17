@@ -248,15 +248,15 @@ def _draw_summary(layout, root):
 def _draw_statuses(layout, context, roots):
     """逐个资产画出物理状态; 单个资产时调用通用配方同步提示"""
     if len(roots) == 1:
-        draw_stage_status(layout, tr(CONTEXT, "Status"), physics_status(roots[0]))
+        draw_stage_status(layout, tr(CONTEXT, "Status"), physics_status(roots[0], context.scene))
         _draw_summary(layout, roots[0])
         draw_recipe_sync(layout, context, roots[0], pipeline.STAGE_PHYSICS)
         return
     if len(roots) <= STATUS_ROWS:
         for root in roots:
-            draw_stage_status(layout, root.name, physics_status(root))
+            draw_stage_status(layout, root.name, physics_status(root, context.scene))
         return
-    current = sum(physics_status(root).state == CURRENT for root in roots)
+    current = sum(physics_status(root, context.scene).state == CURRENT for root in roots)
     text = tr(
         CONTEXT,
         "{current} of {count} assets have current physics",

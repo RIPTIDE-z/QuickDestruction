@@ -4,7 +4,7 @@
 
 - 开发环境以 Python 3.13 为基准，运行 `uv sync --python 3.13` 安装 `ruff`、`pytest` 与 Blender 类型桩。
 - 插件源码在 `source/`，最低兼容版本为 Blender 5.2（`blender_manifest.toml` 中 `blender_version_min = "5.2.0"`），可直接使用 Python 3.13 语法与标准库。
-- `tmp/` 不纳入版本控制：临时测试脚本放在 `tmp/script`，测试输出放在 `tmp/output_tmp`。正式测试脚本的增删遵循 [AGENTS.md](../../AGENTS.md)。
+- `tmp/` 不纳入版本控制：临时测试脚本放在 `tmp/script`，测试输出放在 `tmp/output_tmp`。正式测试脚本的增删遵循 [agents.md](../../agents.md)。
 
 ## 代码检查
 
@@ -72,7 +72,7 @@ uv run python scripts/run_tests.py $blender
 
 | 测试 | 运行方式 | 覆盖内容 |
 | --- | --- | --- |
-| `tests/unit` | pytest，脱离 Blender | 参数规格与默认值、预设信封、语言文件覆盖与规范、材料/引擎联动、细分预算分配、碎块标记（含原点偏移）、冲量模型与驱动契约、弹道计算、分层与 `_qd_` 键守卫 |
+| `tests/unit` | pytest，脱离 Blender | 参数规格与默认值、预设信封、语言文件覆盖与规范、材料/引擎联动、细分预算分配、碎块标记（含原点偏移）、冲量模型与驱动契约、弹道计算、产品图与验收覆盖、宿主协议与权限、分层与 `_qd_` 键守卫 |
 | `verify_fracture.py` | 后台 Blender | 体积守恒、可复现、断面收尾、命名与集合、回滚、输入边界、重设原点、保留父块、种子上限、孤岛拆分、面合并、材质数据层、布尔策略、隔离、分批切割与资产身份 |
 | `verify_inputs.py` | 后台 Blender | 源网格体检（不封闭与自相交）与各类切割种子来源及回退 |
 | `verify_operator.py` | 后台 Blender | 生成算子、预设读写删、插件注册回滚、挂载参数组与注销重试 |
@@ -80,6 +80,7 @@ uv run python scripts/run_tests.py $blender
 | `verify_export.py` | 后台 Blender | 绑定守恒、全帧蒙皮一致、命名与集合、动静分类、骨骼拆分、断面盒投影 UV、校验回滚、过期状态、FBX 导出与重导入逐帧顶点比对 |
 | `verify_uv_split.py` | 后台 Blender | 合成薄壳 UV 岛配对、同心环侧壁、衬里与双面过滤、三层选择、缺口告警、编辑模式失败恢复、耗时、侧壁条带 UV 展开与盒投影跳过 |
 | `verify_pipeline.py` | 后台 Blender | 统一管线与事务闭环：非均匀缩放旋转无损原点还原、复合碰撞体子块补偿、1:1 原地重切与故障保护、多物体 `PARTS` 代理回收与全源物体恢复、多资产独立配方与存盘重开一键重建、运行锁与中途取消回滚、通用 `qd.load_recipe` 与算子接线 |
+| `verify_agent.py` | 宿主 Python + 后台 Blender | 通过标准输入输出连接本地宿主与独立 Blender 进程，覆盖工具发现, 构建与派生, 证据翻页, 局部编辑, 图片, 对比, FBX 回读, 复核, 取消, 试验与选中 |
 | `verify_ui_draw.py` | 真实窗口（不加 `-b`，需 `--enable-event-simulate`） | 全部面板/子面板/弹出面板真实绘制、按页切换工具逐页绘制、绘制期写 ID 拒绝、源网格问题弹窗、模态烘焙启停与锁释放、计划预览真实绘制、按 Esc / 载入文件 / 停用插件时的撤回与资源释放 |
 
 - 单元测试只导入不依赖 Blender 的模块（虚拟环境虽装了类型桩，不能以 `import bpy` 成功作为脱离 Blender 的依据）。

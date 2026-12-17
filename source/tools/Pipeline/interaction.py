@@ -5,7 +5,6 @@ from typing import ClassVar
 from bpy.props import StringProperty
 from bpy.types import Menu, Operator, Panel
 
-from ...blender.observations import Scope
 from ...common import asset, busy
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
@@ -20,6 +19,7 @@ from ...framework.ui import (
     primary_button,
     selected_assets,
 )
+from .api import inspect_geometry
 from .constants import CONTEXT, TOOL_ID
 
 
@@ -50,13 +50,9 @@ class QD_PIPELINE_OT_inspect(ToolOperator, Operator):
     bl_options: ClassVar[set[str]] = {"INTERNAL"}
 
     def run(self, context):
+        """对选中资产运行几何采集并报告有效, 无效碎块与三角形数量"""
         busy.ensure_idle()
-        roots = asset.resolve(picked_objects(context))
-        inspector = pipeline.reviewer()
-        for root in roots:
-            result = inspector.review(
-                pipeline.STAGE_FRACTURE, Scope(context, root), "live_evaluated"
-            )
+        for root, result in inspect_geometry(context, picked_objects(context)):
             metrics = {row["metric"]: row["value"] for row in result["observations"]}
             level = "INFO" if result["verification"] == "passed" else "WARNING"
             self.report(

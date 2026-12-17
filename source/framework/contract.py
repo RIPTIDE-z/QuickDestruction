@@ -107,3 +107,13 @@ class ToolSpec:
         返回 由 tool_id 派生的上下文字符串
         """
         return tool_context(self.tool_id)
+
+
+def validate_stage_observations(specs):
+    """注册阶段前检查每个阶段都声明了观测器与判据
+
+    specs StageSpec 序列
+    """
+    for spec in specs:
+        if not spec.probes or not spec.rules:
+            raise ValueError(f"Missing observations for {spec.stage_id}")

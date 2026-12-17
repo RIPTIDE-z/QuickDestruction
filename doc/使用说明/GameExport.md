@@ -101,7 +101,7 @@ paths = export_fbx(bpy.context, root, {"engine": "UNREAL", "directory": "D:/out"
 | 函数 | 说明 |
 | --- | --- |
 | `export_fbx(context, root, config, overwrite=False)` | 校验绑定与名称后导出，返回写出的文件路径列表 |
-| `export_steps(context, roots, config, *, overwrite=True)` | 生成器，供管线显式调度使用，调用方持有运行锁 |
+| `export_steps(context, roots, config, *, overwrite=False)` | 生成器，供管线显式调度使用，调用方持有运行锁；默认在写入前拒绝任何已存在的目标文件 |
 | `clear_export(context, roots)` | 清除资产上的导出记录（不删除磁盘 FBX 文件），返回实际清理的资产数 |
 | `export_paths(roots, config)` | 返回一组资产对应的全部目标文件路径，冲突时报错 |
 | `existing_files(root, config)` | 返回目标路径中磁盘上已存在的文件列表 |

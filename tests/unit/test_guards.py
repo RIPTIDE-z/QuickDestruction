@@ -5,7 +5,8 @@
        工具各自拼写会让改名或改格式时漏改
     2. 工具之间不互相导入: tools/<A> 下的模块不导入 tools/<B>,
    跨工具的数据经场景数据与 common 契约传递
-    3. 分层方向: common 不导入 framework 与 tools, framework 不导入 tools
+    3. 分层方向: common 不导入 framework 与 tools, framework 不导入 tools/application/blender,
+       tools 不导入 blender, domain 与 application 不引入 Blender 适配器
 测试过程:
     用 AST 解析 source 下全部源码, 相对导入按文件所在包换算成绝对模块名; 文档字符串不计入字面量检查;
     不需要 Blender
@@ -144,7 +145,7 @@ def test_tools_do_not_import_each_other():
 
 
 def test_layer_direction():
-    """纯领域与应用层不接触宿主, Blender 实现只能由装配点注入"""
+    """纯领域与应用层不接触宿主, 工具不反向导入 Blender 适配层, 框架不依赖应用层"""
     adapters = (
         "bpy",
         "bmesh",
@@ -158,7 +159,8 @@ def test_layer_direction():
     )
     forbidden = {
         "common": ("source.framework", "source.tools"),
-        "framework": ("source.tools",),
+        "framework": ("source.tools", "source.application", "source.blender"),
+        "tools": ("source.blender",),
         "domain": (*adapters, "source.application"),
         "application": adapters,
     }

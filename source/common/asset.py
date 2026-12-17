@@ -6,6 +6,7 @@
 还原到源物体时可将阶段配方暂存在源物体上, 以便改模后按历史配方一键重建
 """
 
+import hashlib
 import json
 import uuid
 from itertools import pairwise
@@ -68,7 +69,23 @@ def set_revision(root, revision_id, parent=None):
 
 
 def revision(root):
+    """读取资产的作品版本标识
+
+    root 资产根集合
+    返回 版本标识字符串; 旧资产没有该字段时为 None
+    """
     return root.get(REVISION_MARK)
+
+
+def fragment_ref(root, obj):
+    """碎块引用绑定到交付版本, 不允许重切后复用旧路径
+
+    root 资产根集合
+    obj 碎块物体
+    返回 十六进制引用字符串
+    """
+    key = (revision(root), shards.asset_of(root), shards.path_of(obj))
+    return hashlib.sha256(repr(key).encode()).hexdigest()
 
 
 # 没有选中任何资产时的消息

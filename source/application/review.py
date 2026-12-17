@@ -1,10 +1,22 @@
 """装配观测插件, 将实际读数和判据投影为机器可读报告"""
 
 import math
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from types import MappingProxyType
 
-from ..domain.evidence import verdict
+from ..domain.evidence import Profile, verdict
+
+
+@dataclass(frozen=True)
+class Scope:
+    """一次观测的作用域: Blender 上下文与所属资产根集合
+
+    context Blender 上下文
+    root 资产根集合
+    """
+
+    context: object
+    root: object
 
 
 def indexed(items):
@@ -65,3 +77,29 @@ class Reviewer:
             "checks": checks,
             "evidence": evidence,
         }
+
+
+def assemble(specs, graph_builder):
+    """按注册阶段的观测声明构造验收器, 供界面与后台作业共用
+
+    specs StageSpec 序列, 必须已按依赖排序
+    graph_builder 构造并返回 ProductGraph 的函数
+    返回 已装配的 Reviewer
+    """
+    graph = graph_builder(specs)
+    profiles = []
+    probes = []
+    for spec in specs:
+        if not spec.probes or not spec.rules:
+            raise ValueError(f"Missing observations for {spec.stage_id}")
+        needed = graph.dependencies([spec.stage_id])
+        chain = [item for item in specs if item.stage_id in needed]
+        profiles.append(
+            Profile(
+                spec.stage_id,
+                tuple(p.key for item in chain for p in item.probes),
+                tuple(r for item in chain for r in item.rules),
+            )
+        )
+        probes.extend(spec.probes)
+    return Reviewer(probes, profiles)

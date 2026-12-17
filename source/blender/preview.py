@@ -11,14 +11,25 @@ from mathutils import Quaternion, Vector
 
 from ..common import asset, drivers, shards
 from ..common.blender_context import evaluated_mesh
-from ..common.status import CURRENT, rig_status, simulation_status
+from ..common.status import (
+    CURRENT,
+    contacts,
+    keyframe_issues,
+    rig_status,
+    scheduled,
+    simulation_status,
+)
 from ..domain.intent import VIEWS, frame_file
 from ..tools.Rig.constants import FACE_SHARD_ATTRIBUTE
 from ..tools.Rig.core.check import measure_skin, skin_tolerance
-from .observations import contacts, keyframe_issues, scheduled
 
 
 def _roots(request):
+    """按资产引用取回并校验审阅用的根集合
+
+    request 含 asset_refs 的请求字典
+    返回 资产根集合列表
+    """
     lookup = asset.roots_by_id()
     roots = [lookup[ref][0] for ref in request["asset_refs"]]
     asset.validate(roots)
@@ -76,10 +87,22 @@ def describe(context, request):
 
 
 def _colliders(scene):
+    """返回场景中启用的网格碰撞体驱动列表
+
+    scene 场景
+    返回 碰撞体物体列表
+    """
     return [o for o in drivers.driver_objects(scene) if drivers.role_of(o) == drivers.COLLIDER]
 
 
 def _subjects(context, roots, plan):
+    """按审阅主题选出要渲染的碎块或蒙皮物体, 可附加碰撞体
+
+    context Blender 上下文
+    roots 资产根集合序列
+    plan 审阅计划字典
+    返回 待渲染物体列表
+    """
     targets = _objects(roots, plan["subject"])
     if plan["include_colliders"]:
         targets.extend(_colliders(context.scene))
@@ -87,6 +110,12 @@ def _subjects(context, roots, plan):
 
 
 def _objects(roots, subject):
+    """返回指定审阅主题对应的物体
+
+    roots 资产根集合序列
+    subject 审阅主题, fragments 或 rig
+    返回 物体列表
+    """
     if subject == "rig":
         return [obj for root in roots for obj in asset.rig_objects(root)[1]]
     return [obj for root in roots for obj in asset.shards_of(root)]
@@ -104,12 +133,22 @@ def _bounds(objects, graph):
 
 
 def _range(points):
+    """计算点集的轴对齐包围盒最小点与最大点
+
+    points 世界坐标点列表
+    返回 (low, high)
+    """
     low = Vector(tuple(min(p[i] for p in points) for i in range(3)))
     high = Vector(tuple(max(p[i] for p in points) for i in range(3)))
     return low, high
 
 
 def _frames(plan):
+    """返回审阅计划覆盖的整数帧范围
+
+    plan 审阅计划字典
+    返回 range 对象
+    """
     return range(plan["start"], plan["end"] + 1)
 
 
@@ -161,6 +200,12 @@ def _set_mesh(obj, evaluated, graph, palette):
 
 
 def _color(index, collider=False):
+    """为分色检查网格生成稳定的自发光颜色材质
+
+    index 碎块或调色板序号
+    collider 为真时使用醒目的碰撞体颜色
+    返回 新建材质
+    """
     mat = bpy.data.materials.new("Fragment")
     # Cycles 使用着色节点, 只设置视口颜色会得到整片灰色
     color = (*colorsys.hsv_to_rgb((index * 0.618 + 0.54) % 1, 0.82, 0.74), 1)
@@ -174,6 +219,12 @@ def _color(index, collider=False):
 
 
 def _scene(resolution, sequence):
+    """创建独立检查场景, 含正交相机, 自定义灯光与透明背景
+
+    resolution 输出边长像素
+    sequence 为真时使用更少采样的动画设置
+    返回 检查场景
+    """
     scene = bpy.data.scenes.new("Inspection")
     camera = bpy.data.objects.new("Check Camera", bpy.data.cameras.new("Check Camera"))
     scene.collection.objects.link(camera)
@@ -201,11 +252,20 @@ def _scene(resolution, sequence):
 
 
 def _cancel(folder):
+    """在可中断点检查取消标记文件, 已取消时抛出异常
+
+    folder 当前阶段目录
+    """
     if (folder.parent / "cancel").exists():
         raise InterruptedError("cancelled")
 
 
 def _place(camera, shot):
+    """把相机放到固定镜头参数指定的位置与姿态
+
+    camera 相机物体
+    shot 镜头参数字典
+    """
     rotation = Quaternion(shot["rotation"])
     camera.location = Vector(shot["center"]) + rotation @ Vector((0, 0, shot["distance"]))
     camera.rotation_euler = rotation.to_euler()
@@ -270,6 +330,15 @@ def _pixels(path, size):
 
 
 def _draw(context, objects, plan, folder, sequence):
+    """逐帧逐视角渲染检查图并记录进度事件
+
+    context Blender 上下文
+    objects 待渲染物体列表
+    plan 审阅计划字典
+    folder 输出目录
+    sequence 为真时按帧命名输出, 否则输出单张 view.png
+    返回 无
+    """
     cameras = _cameras(context, objects, plan, folder)
     scene = _scene(plan["resolution"], sequence)
     copies = []

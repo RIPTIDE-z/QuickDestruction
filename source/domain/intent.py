@@ -16,6 +16,12 @@ VIEWS = {
 
 
 def frame_file(frame, view):
+    """生成审阅帧图的文件名, 拒绝非法帧号或视角
+
+    frame 非负整数帧号
+    view 视角名称
+    返回 形如 front_000010.png 的文件名
+    """
     if type(frame) is not int or frame < 0 or view not in VIEWS:
         raise ValueError("Invalid frame or view")
     return f"{view}_{frame:06d}.png"
@@ -23,6 +29,8 @@ def frame_file(frame, view):
 
 @dataclass(frozen=True)
 class Input:
+    """一个公开生产参数到工具字段的映射定义"""
+
     key: str
     product: str
     parameter: str
@@ -31,10 +39,22 @@ class Input:
 
 
 def choice(*values):
+    """构造字符串枚举结构
+
+    values 允许的取值
+    返回 JSON 结构字典
+    """
     return {"type": "string", "enum": list(values)}
 
 
 def integer(low, high, description):
+    """构造有范围的整数结构
+
+    low 最小值
+    high 最大值
+    description 面向调用者的说明
+    返回 JSON 结构字典
+    """
     return {"type": "integer", "minimum": low, "maximum": high, "description": description}
 
 
@@ -64,6 +84,12 @@ FIELDS = (
 
 
 def number(low=0, high=10000):
+    """构造有范围的浮点数结构
+
+    low 最小值, 默认 0
+    high 最大值, 默认 10000
+    返回 JSON 结构字典
+    """
     return {"type": "number", "minimum": low, "maximum": high}
 
 

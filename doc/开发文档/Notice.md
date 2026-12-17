@@ -57,6 +57,14 @@
 | 基准脚本实际烘焙 91 帧却按 60 帧折算 | 调用 `bake` 传空配置使用了默认 0 到 90 帧 | 显式传入 `{"frame_start": 0, "frame_end": FRAMES - 1}`（`scripts/bench_pipeline.py`） |
 | 存盘重开后配方中 `set` 与 `bool` 校验失败 | Blender IDProperty 不支持 `set` 或字符串数组，且可能将 `bool` 退化为 `int`；`Schema.validate` 严格校验类型 | 资产与源物体上的阶段配方统一转为 Schema 数据形态后以 JSON 字符串持久化在 `_qd_recipes` 中（`source/common/asset.py` `set_recipe` / `all_recipes`） |
 
+## 分层与验收观测约束
+
+- `tools/*/tool.py` 不能导入 `blender.observations` 之类适配层模块：观测采集器随工具放在 `tools/<Tool>/observations.py`，运行期由 `application.review.assemble(specs, graph_builder)` 统一装配。
+- `Scope` 位于 `application.review`，`fragment_ref` 位于 `common.asset`，模拟记录解析 `contacts/scheduled` 位于 `common.status`，避免工具声明层反向依赖块适配层。
+- `physics_status(root, scene)` 的 `scene` 为必选参数，面板、管线阶段与烘焙前置校验统一核对刚体世界成员关系，不能再用无场景调用产生不同结论。
+- `ProductGraph`/`StageSpec` 注册阶段拒绝重名、缺失依赖、环、自动产物依赖显式产物、空观测与缺失判据；磁盘副作用由 `auto_update=False` 显式声明。
+- Pipeline 的几何验收逻辑放在 `tools/Pipeline/api.py` 的 `inspect_geometry`，交互层只负责调用与报告，保持与其它工具一致的 `api.py`/`interaction.py` 分层。
+
 ## 三、开发验证经验
 
 ### BVH 与物体隐藏状态

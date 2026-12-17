@@ -142,7 +142,7 @@ def case_physics_apply():
     record = asset.physics_record(root)
     check("生效记录写入修订号 1 与碎块数", record["rev"] == 1 and record["shards"] == len(shards))
     check("生效记录保存材料", record["material"] == "CONCRETE")
-    check("物理状态为输入未变", physics_status(root).state == CURRENT)
+    check("物理状态为输入未变", physics_status(root, bpy.context.scene).state == CURRENT)
 
 
 def case_physics_units():
@@ -243,11 +243,11 @@ def case_physics_remove_and_rest():
     check("脚本移动后不刷新直接重设, 静止姿态等于移动后的位置", gap < 1e-6, gap)
     check("重设后修订号加一", asset.physics_record(root)["rev"] == 2)
     bpy.data.objects.remove(shards[1])
-    check("碎块数变化后物理已过期", physics_status(root).state == OUTDATED)
+    check("碎块数变化后物理已过期", physics_status(root, bpy.context.scene).state == OUTDATED)
     remove_physics(bpy.context, [root])
     remaining = asset.shards_of(root)
     check("移除后没有刚体", not any(shard.rigid_body for shard in remaining))
-    check("移除后状态为未完成", physics_status(root).state == NONE)
+    check("移除后状态为未完成", physics_status(root, bpy.context.scene).state == NONE)
     check("移除后无损清除静止姿态", asset.rest_matrix(remaining[0]) is None)
 
 

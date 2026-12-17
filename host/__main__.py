@@ -10,6 +10,10 @@ from .storage import Store, decode, encode
 
 
 def main():
+    """解析命令行, 按子命令调用服务并把结果写为标准输出或错误输出
+
+    返回 无; 成功时退出码为 0, 参数或业务错误写入标准错误并返回 1
+    """
     parser = argparse.ArgumentParser(description="QuickDestruction 本地作业宿主")
     parser.add_argument("--workspace", required=True, help="仅当前用户可访问的作业目录")
     parser.add_argument("--blender", required=True, help="Blender 5.2 可执行文件")

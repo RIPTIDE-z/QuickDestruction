@@ -319,7 +319,9 @@ class QD_SIMULATION_PT_main(ToolPanel, Panel):
         idle = not busy.busy()
         # 添加地面只需已有物理记录; 烘焙要求前置物理处于 CURRENT, 与会话校验保持一致
         has_physics = bool(roots) and all(asset.physics_record(r) is not None for r in roots)
-        can_bake = bool(roots) and all(physics_status(r).state == CURRENT for r in roots)
+        can_bake = bool(roots) and all(
+            physics_status(r, context.scene).state == CURRENT for r in roots
+        )
         has_sim = any(
             asset.sim_record(r) is not None or asset.sim_action(r) is not None for r in roots
         )

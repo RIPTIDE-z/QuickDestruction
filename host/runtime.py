@@ -85,6 +85,14 @@ def launch(store, ref, blender):
 
 
 def _summary(store, ref, report, *, execution="succeeded"):
+    """把验收报告整理为作业终态摘要, 并把证据摘要绑定到独立证据引用
+
+    store 作业存储
+    ref 作业引用
+    report 验收报告, 含 verification, checks, observations 与 evidence
+    execution 执行阶段结果
+    返回 可写入作业索引的结果摘要字典
+    """
     facts = {k: v for k, v in report.items() if k != "evidence"}
     # 运动是副本回放测量, 触发数来自烘焙记录, 二者不能相互代替
     for key, detail in report.get("evidence", {}).items():
@@ -123,6 +131,14 @@ def _verify(store, ref, blender, path, proof):
 
 
 def _compute(store, ref, blender, plan):
+    """执行普通模型作业: 复制输入, 计算候选, 独立重开验证并发布
+
+    store 作业存储
+    ref 作业引用
+    blender Blender 可执行文件
+    plan 已冻结的计划记录
+    返回 无; 结果写入作业终态
+    """
     folder = store.root / ref
     source = Path(plan["input"]["path"])
     if digest(source) != plan["input"]["hash"]:
@@ -252,6 +268,12 @@ def reconcile(store, row):
 
 
 def published(store, ref):
+    """核对已发布清单与文件后返回模型路径和清单
+
+    store 作业存储
+    ref 成果引用
+    返回 (model.blend 路径, 清单字典)
+    """
     data = checked_manifest(store, ref)
     if "proof" not in data:
         raise Fault("NOT_MODEL", "Expected a published blend")
@@ -378,6 +400,14 @@ def _trial(store, ref, blender, plan, limit, deadline):
 
 
 def _experiment(store, ref, blender, plan):
+    """在时间预算内依次运行多个候选, 只暂存不发布
+
+    store 作业存储
+    ref 作业引用
+    blender Blender 可执行文件
+    plan 试验计划
+    返回 无; 结果写入作业终态
+    """
     store.phase(ref, "running")
     folder = store.root / ref
     snapshot = folder / "input.blend"
@@ -417,6 +447,14 @@ def _experiment(store, ref, blender, plan):
 
 
 def _select(store, ref, blender, plan):
+    """把试验中选定的候选重新验收后按普通发布流程交付
+
+    store 作业存储
+    ref 作业引用
+    blender Blender 可执行文件
+    plan 选定计划
+    返回 无; 结果写入作业终态
+    """
     selected = plan["selected"]
     proof = selected["proof"]
     source = selected["input"]
@@ -609,6 +647,13 @@ def _animation(store, ref, blender, plan):
 
 
 def supervise(store, ref, blender):
+    """监督进程主循环: 按计划类型执行一次作业, 异常也写入终态
+
+    store 作业存储
+    ref 作业引用
+    blender Blender 可执行文件
+    返回 无
+    """
     try:
         job = store.job(job_ref=ref)
         if job["plan"]:

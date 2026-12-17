@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-from ...blender.observations import BODIES
 from ...common.status import physics_status
 from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
@@ -20,6 +19,7 @@ from .interaction import (
     QD_PHYSICS_OT_select_pinned,
     QD_PHYSICS_OT_unpin,
 )
+from .observations import BODIES
 from .settings import SCHEMA, complete_config
 
 STAGE = StageSpec(

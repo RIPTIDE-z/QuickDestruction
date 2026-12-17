@@ -87,7 +87,14 @@ def body_signature(piece):
     ).hexdigest()
 
 
-def body_matches(root, pieces, scene=None):
+def body_matches(root, pieces, scene):
+    """碎块刚体属性与刚体世界成员关系是否仍与生效记录一致
+
+    root 资产根集合
+    pieces 资产碎块序列
+    scene 场景, 用于核对刚体世界成员关系
+    返回 每块碎块是否一致的布尔列表
+    """
     from . import rigidbody
 
     record = asset.physics_record(root) or {}
@@ -97,22 +104,18 @@ def body_matches(root, pieces, scene=None):
         i < len(expected)
         and expected[i] == body_signature(piece)
         and piece.rigid_body is not None
-        and (
-            scene is None
-            or (
-                scene.rigidbody_world is not None
-                and i < len(members)
-                and members[i] == rigidbody.in_world(scene.rigidbody_world, piece)
-            )
-        )
+        and scene.rigidbody_world is not None
+        and i < len(members)
+        and members[i] == rigidbody.in_world(scene.rigidbody_world, piece)
         for i, piece in enumerate(pieces)
     ]
 
 
-def physics_status(root, scene=None):
-    """资产的物理状态: 没有生效记录为未完成; 碎块数变了或刚体数据丢了为已过期
+def physics_status(root, scene):
+    """资产的物理状态: 没有生效记录为未完成; 碎块数、刚体属性或世界成员变了为已过期
 
     root 资产根集合
+    scene 场景
     返回 Status
     """
     record = asset.physics_record(root)
@@ -233,6 +236,24 @@ def drivers_signature(scene):
     return drivers.digest([drivers.snapshot(obj) for obj in drivers.driver_objects(scene)])
 
 
+def scheduled(record):
+    """读出模拟记录里的计划排期; 旧烘焙缺字段时返回 None 表示未知
+
+    record 模拟成果记录
+    返回 事件列表或 None
+    """
+    return json.loads(record["scheduled_json"]) if "scheduled_json" in record else None
+
+
+def contacts(record):
+    """读出模拟记录里的动态交接; 缺少事件记录的旧烘焙返回 None, 不能推断为零次接触
+
+    record 模拟成果记录
+    返回 事件列表或 None
+    """
+    return json.loads(record["contacts_json"]) if "contacts_json" in record else None
+
+
 def simulation_binding(root, record):
     """会话绑定每个资产的固定标志、静止基线、采样和交接记录"""
     digest = hashlib.sha256()
@@ -343,6 +364,15 @@ def pose_digest(location, rotation):
 
 
 def _track_issue(piece, action, expected, first, last):
+    """核对单块碎块的动作归属, 变换通道与求解样本是否一致
+
+    piece 碎块物体
+    action 期望的成果动作
+    expected 该碎块的期望基线条目
+    first 起始帧
+    last 结束帧
+    返回 首个问题字典或 None
+    """
     data = piece.animation_data
     if (
         piece.parent
@@ -385,6 +415,14 @@ def _track_issue(piece, action, expected, first, last):
 
 
 def _sample_issue(curves, expected, first, last):
+    """逐帧比较曲线采样值与求解样本摘要
+
+    curves 通道字典
+    expected 期望基线条目
+    first 起始帧
+    last 结束帧
+    返回 首个问题字典或 None
+    """
     if not curves or len(curves) != 7:
         return {"reason": "INVALID_CHANNELS"}
     for path, width in CHANNELS.items():

@@ -13,14 +13,12 @@ import json
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from ..application.review import Reviewer
 from ..common import asset, busy, shards
 from ..common.blender_context import restore_selection
 from ..common.errors import DomainError
 from ..common.status import CURRENT, NONE
-from ..domain.evidence import Profile
 from ..domain.graph import ConfigurationConflict, Product, ProductGraph
-from .contract import scene_settings
+from .contract import scene_settings, validate_stage_observations
 
 # 虚拟第 0 阶段: 尚未切割的原始源物体
 STAGE_SOURCE = "source"
@@ -93,37 +91,21 @@ def product_graph(specs):
     return ProductGraph(Product(s.stage_id, s.needs, s.auto_update, s.shared_run) for s in specs)
 
 
-def reviewer(specs=None):
-    """由依赖图合成验收配置, 每项产物自动继承所有前置的证据义务"""
-    specs = tuple(ordered_stages() if specs is None else specs)
-    graph = product_graph(specs)
-    profiles = []
-    for spec in specs:
-        if not spec.probes or not spec.rules:
-            raise ValueError(f"Missing observations for {spec.stage_id}")
-        needed = graph.dependencies([spec.stage_id])
-        chain = [item for item in specs if item.stage_id in needed]
-        profiles.append(
-            Profile(
-                spec.stage_id,
-                tuple(p.key for item in chain for p in item.probes),
-                tuple(r for item in chain for r in item.rules),
-            )
-        )
-    return Reviewer([p for spec in specs for p in spec.probes], profiles)
-
-
 def register_stages(specs):
-    """整图通过校验后再发布, 失败时不会留下半张注册表"""
+    """整图通过校验后再发布, 失败时不会留下半张注册表
+
+    specs StageSpec 序列
+    """
     specs = tuple(specs)
     graph = product_graph(specs)
-    reviewer(specs)
+    validate_stage_observations(specs)
     index = {spec.stage_id: spec for spec in specs}
     STAGES.clear()
     STAGES.update((key, index[key]) for key in graph.order)
 
 
 def clear_stages():
+    """清空阶段注册表, 停用扩展时调用"""
     STAGES.clear()
 
 
@@ -211,9 +193,8 @@ def load_recipe(context, root, stage_id):
 def rollback_unlocked(context, roots, target_stage):
     """内部无锁级联回退, 供持锁长任务与原地重切调用
 
-    target_stage 为 STAGE_SOURCE 时按 export -> rig -> simulation -> physics -> fracture 全部清理,
-    恢复源物体原始可见性并选中源物体;
-    为其他阶段时只清理 order > target_order 的全部下游阶段
+    target_stage 为 STAGE_SOURCE 时清理全部阶段并恢复源物体原始可见性;
+    为其他阶段时保留目标及其前置依赖, 逆序清理其余下游阶段
     context Blender 上下文
     roots 资产根集合序列
     target_stage 目标阶段标识
@@ -353,6 +334,12 @@ def plan_batches(context, roots, pending, *, use_panel=False):
     by_id = {shards.asset_of(root): root for root in roots}
 
     def resolve(key, member):
+        """解析单个成员在该阶段的完整配方
+
+        key 阶段标识
+        member 资产标识
+        返回 规范化后的完整配方
+        """
         spec = stage_spec(key)
         saved = None if use_panel else asset.recipe_of(by_id[member], key)
         if saved is None:

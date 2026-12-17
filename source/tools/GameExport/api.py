@@ -1,12 +1,10 @@
 """阶段入口 - 游戏导出 (Stage 5): 将绑定导出为 FBX 并记录导出配方"""
 
-from pathlib import Path
 from typing import NamedTuple
 
 from ...common import asset, busy
 from ...common.names import first_non_ascii
 from ...common.status import CURRENT, rig_status
-from ...domain.evidence import Fact
 from ...framework.pipeline import STAGE_EXPORT
 from .core import fbx
 from .errors import ExportError
@@ -71,17 +69,6 @@ def _export_one(context, root, values, overwrite):
     asset.set_export_record(root, {"rig": record["id"], "files": [str(path) for path in paths]})
     asset.set_recipe(root, STAGE_EXPORT, {key: getattr(values, key) for key in SCHEMA.specs})
     return paths
-
-
-def observe_export(scope):
-    """本地文件检查只用于已授权的导出目录, 引擎兼容性需单独回读"""
-    record = asset.export_record(scope.root) or {}
-    paths = [Path(p) for p in record.get("files", ())]
-    sizes = {p.name: p.stat().st_size if p.is_file() else 0 for p in paths}
-    n = len(paths)
-    return {
-        "export_complete": Fact(bool(n and len(sizes) == n and all(sizes.values())), n, n, "bool")
-    }, sizes
 
 
 def export_fbx(context, root, config, overwrite=False):

@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-from ...blender.observations import GEOMETRY
 from ...common.status import fracture_status
 from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
@@ -23,6 +22,7 @@ from .interaction import (
     QD_MESH_FRACTURE_PT_edit,
     QD_MESH_FRACTURE_PT_main,
 )
+from .observations import GEOMETRY
 from .settings import SCHEMA
 
 STAGE = StageSpec(

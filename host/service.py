@@ -24,7 +24,14 @@ def _verified_json(path, expected):
 
 
 class Service:
+    """唯一任务服务: 注册工具声明, 校验输入, 校验引用并调度后台作业"""
+
     def __init__(self, store, blender):
+        """装配服务与内置工具
+
+        store 作业存储
+        blender Blender 可执行文件路径
+        """
         self.store = store
         self.blender = Path(blender).resolve(strict=True)
         self.tools = {}
@@ -38,9 +45,19 @@ class Service:
         self.tools[tool.name] = tool
 
     def definitions(self):
+        """返回全部已注册工具的对外定义
+
+        返回 按名称排序的工具定义列表
+        """
         return [tool.definition() for _, tool in sorted(self.tools.items())]
 
     def call(self, name, args):
+        """按名称调用工具并执行输入与输出校验
+
+        name 工具名
+        args 调用参数字典
+        返回 工具结果字典
+        """
         if name not in self.tools:
             raise Fault("UNKNOWN_TOOL", str(name))
         return self.tools[name].invoke(args)
@@ -53,6 +70,15 @@ class Service:
         return {"input_ref": self.store.put("input", {"path": str(path)})}
 
     def _page(self, kind, owner, values, offset=0, *, total=None):
+        """对长列表做固定页长切片并生成下一页游标
+
+        kind 游标类型
+        owner 游标归属引用
+        values 完整列表
+        offset 当前起始偏移
+        total 已知总数; 为 None 时取列表长度
+        返回 分页结果字典
+        """
         if total is None:
             total = len(values)
             values = values[offset : offset + 32]
@@ -63,6 +89,11 @@ class Service:
         return {"items": values, "total": total, "next_cursor": token}
 
     def inspect(self, args):
+        """检查已登记输入的场景来源, 驱动和已有资产, 返回分页快照
+
+        args 含 input_ref 与可选 cursor
+        返回 快照字典
+        """
         ref = args["input_ref"]
         entry = self.store.get("input", ref)
         offset = 0
@@ -102,6 +133,11 @@ class Service:
         }
 
     def _resolve(self, args):
+        """在临时 Blender 进程中把参数解析为冻结计划, 不写入交付目录
+
+        args 含 snapshot_ref 的计划参数
+        返回 含 input, resolved 与 arguments 的字典
+        """
         source = self.store.get("snapshot", args["snapshot_ref"])
         path = Path(source["path"])
         if digest(path) != source["hash"]:
@@ -114,6 +150,11 @@ class Service:
         return {"input": source, "resolved": resolved, "arguments": args}
 
     def experiment(self, args):
+        """规划一次多种子上限的受控试验
+
+        args 含 snapshot_ref, source_ref, seed, limits, minimum, maximum
+        返回 计划引用与预算说明
+        """
         if args["minimum"] > args["maximum"]:
             raise Fault("INVALID_PARAMETER", "minimum exceeds maximum")
         common = {k: args[k] for k in ("source_ref", "snapshot_ref", "seed")}
@@ -129,6 +170,11 @@ class Service:
         }
 
     def select(self, args):
+        """把已完成的试验候选包装成选定的发布计划
+
+        args 含 job_ref 与 candidate_ref
+        返回 计划引用
+        """
         row = self.store.job(job_ref=args["job_ref"])
         if row["state"] != "succeeded" or decode(row["result"])["publication"] != "staged":
             raise Fault("NOT_STAGED", "A completed experiment is required")
@@ -139,6 +185,11 @@ class Service:
         return {"ready": True, "plan_ref": ref, "expires_in_s": TTL, "writes": ["new_blend"]}
 
     def plan(self, args):
+        """保存一次构建计划并返回可执行步骤与预检信息
+
+        args 含 snapshot_ref, source_ref, target 等构建参数
+        返回 计划引用与预检结果字典
+        """
         frozen = self._resolve(args)
         resolved = frozen["resolved"]
         plan = self.store.put("plan", frozen, TTL)
@@ -160,6 +211,11 @@ class Service:
         }
 
     def preview_motion(self, args):
+        """对已发布的物理或动画作品做驱动计划预测, 不改动作品
+
+        args 含 artifact_ref
+        返回 预测字典
+        """
         path, model = published(self.store, args["artifact_ref"])
         proof = model["proof"]
         if "physics" not in proof["plan"]["configs"]:
@@ -176,6 +232,11 @@ class Service:
         )
 
     def edit_plan(self, args):
+        """把碎块局部编辑包装为派生更新计划
+
+        args 含 artifact_ref, operation 与 fragments
+        返回 派生计划字典
+        """
         return self.update_plan(
             {
                 "artifact_ref": args["artifact_ref"],
@@ -184,6 +245,11 @@ class Service:
         )
 
     def update_plan(self, args):
+        """在已发布版本上生成派生计划, 只重算受影响产物
+
+        args 含 artifact_ref 与需调整的参数
+        返回 派生计划字典
+        """
         path, parent = published(self.store, args["artifact_ref"])
         arguments = {
             **{k: v for k, v in parent["arguments"].items() if k not in {"forces", "driver"}},
@@ -222,6 +288,11 @@ class Service:
         }
 
     def export_plan(self, args):
+        """为已发布的绑定生成独立 FBX 导出计划
+
+        args 含 artifact_ref, engine, final_pose 等导出参数
+        返回 计划引用与姿态抽样信息
+        """
         path, manifest = published(self.store, args["artifact_ref"])
         proof = manifest["proof"]
         if proof["plan"]["target"] != "rig":
@@ -249,6 +320,11 @@ class Service:
         }
 
     def _animation_input(self, args):
+        """解析整段动画审阅的输入路径与资产引用
+
+        args 含 artifact_ref, 或 snapshot_ref 与 asset_refs
+        返回 (输入路径与摘要, 资产引用列表)
+        """
         if "artifact_ref" in args:
             if "snapshot_ref" in args or "asset_refs" in args:
                 raise Fault(
@@ -269,6 +345,11 @@ class Service:
         return entry, args["asset_refs"]
 
     def animation_plan(self, args):
+        """规划整段多视角审阅, 估算磁盘占用并拒绝超过容量
+
+        args 含审阅输入, subject, views, start, end, resolution 等
+        返回 计划引用与时间线说明
+        """
         source, refs = self._animation_input(args)
         if digest(Path(source["path"])) != source["hash"]:
             raise Fault("SNAPSHOT_STALE", "Input changed, inspect again")
@@ -306,6 +387,11 @@ class Service:
         }
 
     def frame(self, args):
+        """按帧号与视角取回已发布审阅的图片和实测数据
+
+        args 含 job_ref, frame 与 view
+        返回 图片与帧明细字典
+        """
         ref = args["job_ref"]
         row = self.store.job(job_ref=ref)
         folder = self.store.root / ref
@@ -335,6 +421,11 @@ class Service:
         return self._image(path, {**details, "image_status": "verified"})
 
     def view(self, args):
+        """对已发布作品在指定帧与视角生成单张预览图
+
+        args 含 artifact_ref, frame 与 view
+        返回 图片与预览数据字典
+        """
         path, data = published(self.store, args["artifact_ref"])
         proof = data["proof"]
         simulation = proof["plan"]["configs"].get("simulation", {})
@@ -357,7 +448,12 @@ class Service:
 
     @staticmethod
     def _image(path, result):
+        """读取并校验预览图片, 包装为 MCP 图片内容返回
 
+        path 图片路径
+        result 预览或帧明细字典
+        返回 含 image 字段的结果字典
+        """
         if not path.is_file():
             raise Fault("CONTENT_CHANGED", "Image missing")
         png = path.read_bytes()
@@ -375,6 +471,11 @@ class Service:
         }
 
     def compare(self, args):
+        """比较两份已发布成果的同口径计数差异, 要求同源同帧同目标
+
+        args 含 left 与 right 成果引用
+        返回 左右计数与右减左差值字典
+        """
         left, right = (published(self.store, args[key])[1] for key in ("left", "right"))
         if not left["proof"]["plan"].get("build_id") or not right["proof"]["plan"].get("build_id"):
             raise Fault("INCOMPARABLE", "Missing build identity")
@@ -385,6 +486,7 @@ class Service:
             raise Fault("INCOMPARABLE", "Require same source, frame, build and target")
 
         def metrics(item):
+            """汇总一份成果中有效分母的计数型观测"""
             counts = {}
             for o in item["result"]["observations"]:
                 if o["unit"] == "count" and o["checked"] == o["total"] > 0:
@@ -399,6 +501,11 @@ class Service:
         }
 
     def submit(self, args):
+        """受理或复用一次作业提交, 并在新作业时启动监督进程
+
+        args 含 plan_ref 或 artifact_ref 与 request_key
+        返回 作业引用与当前状态
+        """
         # 调用者可能从未收到前一次受理响应, 不能把回收死进程的责任留给它
         if previous := self.store.active():
             reconcile(self.store, previous)
@@ -422,6 +529,11 @@ class Service:
         return {"job_ref": ref, "job_state": row["state"], "next": "qd_job", "poll_after_ms": 1000}
 
     def verify(self, args):
+        """为已发布成果创建一个独立复核作业
+
+        args 含 artifact_ref, request_key 与可选 check_profile
+        返回 作业引用与当前状态
+        """
         row = self.store.job(job_ref=args["artifact_ref"])
         if row["state"] != "succeeded" or not row["plan"]:
             raise Fault("NOT_PUBLISHED", "A published model is required")
@@ -429,11 +541,21 @@ class Service:
         return self.submit(args)
 
     def cancel(self, args):
+        """请求取消尚未发布的作业
+
+        args 含 job_ref
+        返回 取消受理结果
+        """
         ref = args["job_ref"]
         self.store.phase(ref, "cancel_requested")
         return {"job_ref": ref, "job_state": "cancel_requested", "cancel_accepted": True}
 
     def query(self, args):
+        """查询作业状态, 终态变更清单或翻页展开证据
+
+        args 含 job_ref 或 request_key; 可选 evidence_ref 与 cursor
+        返回 作业状态或证据页字典
+        """
         row = self.store.job(job_ref=args.get("job_ref"), request_key=args.get("request_key"))
         row = reconcile(self.store, row)
         ref = row["id"]
@@ -471,6 +593,12 @@ class Service:
         return info
 
     def _evidence(self, ref, args):
+        """校验证据归属与内容摘要后分页展开证据明细
+
+        ref 作业引用
+        args 含 evidence_ref 与可选 cursor
+        返回 证据页字典
+        """
         evidence = args["evidence_ref"]
         binding = self.store.get("evidence", evidence)
         if binding["job"] != ref:

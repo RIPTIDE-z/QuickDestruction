@@ -7,8 +7,8 @@
 ```text
 source/
   domain/            纯 Python 产物图、意图与验收规则
-  application/       观测插件装配与证据报告
-  blender/           场景快照、工作进程用例、测量与文件回读
+  application/       观测作用域, 验收器装配与证据报告
+  blender/           场景快照、工作进程用例、动画与导出回读
   worker.py          独立进程入口
   __init__.py        扩展入口，延迟导入装配模块
   registration.py    工具清单、场景参数组与挂载参数组生成、阶段与框架算子注册、翻译合并与逆序清理
@@ -37,13 +37,28 @@ flowchart TB
         C3[status, busy: 状态与运行锁]
         C4[rigidbody, geometry, hollow, names, transaction, schema ...]
     end
-    tools --> framework --> common
+    subgraph domain
+        D1[graph, evidence, intent]
+    end
+    subgraph application
+        A1[review: Scope, Reviewer, assemble]
+    end
+    framework --> common --> domain
+    tools --> framework
     tools --> common
+    tools --> application
+    tools --> domain
+    blender --> common
+    blender --> application
+    blender --> framework
+    blender --> tools
+    application --> domain
 ```
 
-- 内部依赖方向单向流动：`tools -> framework -> common`，工具也可直接调用 `common`。
+- 依赖方向为：`tools -> framework -> common -> domain`，工具也可直接调用 `common`、`application` 与 `domain`；`blender` 是适配层，调用 `common`、`application`、`framework` 与各工具 API；`application -> domain`。`domain`、`application` 不导入 `bpy`、`mathutils` 或具体工具。
 - 工具之间不互相导入，跨工具数据经由 `common` 契约读写并保存在 `.blend` 数据块上。
-- `tests/unit/test_guards.py` 用 AST 守卫三条约束：工具包中不出现 `_qd_` 字面量；工具之间不互导；`common` 不导入 `framework` 或 `tools`，`framework` 不导入 `tools`。
+- 验收观测器现在随所属工具放在 `tools/<Tool>/observations.py`，`tool.py` 只引用本工具的观测声明；`blender` 不再被 `tools` 反向导入。运行期 `application.review.assemble` 把各阶段声明与依赖图组合为 `Reviewer`。
+- `tests/unit/test_guards.py` 用 AST 守卫：工具包中不出现 `_qd_` 字面量；工具之间不互导；`common` 不导入 `framework` 或 `tools`；`framework` 不导入 `tools` 或 `application`；`tools` 不导入 `blender`；`domain` 与 `application` 不接触 Blender 适配器。
 - 纯参数与纯计算模块（`schema`、`shards`、`impulse`、`ballistics`、`drivers` 的规格与快照、各工具 `settings`）顶层不导入 Blender，可用 `pytest` 脱离 Blender 直接测试。
 
 ### `common` 模块职责
@@ -52,15 +67,15 @@ flowchart TB
 | --- | --- |
 | `schema.py` | 参数规格：RNA 定义、读取、校验与预设写回 |
 | `shards.py` | 碎块标记：来源、层级、路径、所属资产、父碎块、静止姿态、质心原点偏移、手动固定标记；仅下标访问，不依赖 Blender |
-| `asset.py` | 资产契约（`FORMAT = 3`），保存资产及作品版本、来源、静止矩阵、可见性、配方、阶段记录和共同会话 |
-| `drivers.py` | 驱动契约：`DRIVER_SCHEMA`（六种角色）、各角色显示字段、`DriverSnapshot`、退化变换检测、摘要量化、曲线折线化 |
+| `asset.py` | 资产契约（`FORMAT = 3`），保存资产及作品版本、父版本、来源、静止矩阵、可见性、配方、阶段记录和共同会话；提供 `fragment_ref` 版本化碎块引用 |
+| `drivers.py` | 驱动契约：`DRIVER_SCHEMA`（七种角色）、各角色显示字段、`DriverSnapshot`、退化变换检测、摘要量化、曲线折线化、碰撞体输入核对 |
 | `impulse.py` | 冲量模型：把驱动快照、碎块信息与弹道撞击编译成每块碎块的激活方式与起动事件；纯计算 |
 | `ballistics.py` | 弹道计算：穿越点配对、穿透预算扣减、入口坑/通道/出口坑撞击生成；纯计算 |
 | `planning.py` | 计划编译输入：读取碎块数值与固定标记、世界坐标源网格求交、子步建议；模拟与预览共用 |
 | `busy.py` | 全局运行锁：保证同一时间只有一个长任务，破碎、物理、模拟、绑定与导出入口共用 |
-| `status.py` | 阶段状态：破碎、物理、模拟、绑定、导出的未完成/已过期（附原因）/输入未变判定与场景/环境/驱动签名；只读，可在绘制期调用 |
+| `status.py` | 阶段状态：破碎、物理、模拟、绑定、导出的未完成/已过期（附原因）/输入未变判定与场景/环境/驱动签名；`physics_status(root, scene)` 同时核对刚体属性与刚体世界成员；`keyframe_issues` 按写前求解样本核对动作槽与通道；`contacts`、`scheduled` 解析模拟记录；只读，可在绘制期调用 |
 | `rigidbody.py` | 刚体世界：确保世界与成员集合、点缓存检查、批量链接/移出、删除刚体、模拟步长、预设地面标记 |
-| `geometry.py` | 网格几何量：封闭性判定、带符号体积与体积质心、凸包体积、世界坐标求交树 |
+| `geometry.py` | 网格几何量：封闭性判定、带符号体积与体积质心、凸包体积、世界坐标求交树、`geometry_digest` 几何摘要 |
 | `hollow.py` | 壳体朝向：按嵌套深度找出朝向不符的封闭曲面（忽略开放面片）；切割与绑定构建共用 |
 | `names.py` | 名称检查：找出含非 ASCII 字符的名称，收集网格材质名；绑定构建与游戏导出共用 |
 | `transaction.py` | 统一四轨两阶段事务 `StageTransaction`（临时现场 `scratch`、写前快照 `MutationLog`、新建账本 `ObjectLedger`、提交后淘汰队列 `retire`） |
@@ -69,7 +84,7 @@ flowchart TB
 ## 工具接入契约
 
 1. 在 `source/tools/` 下新建包，`__init__.py` 只写文档字符串。
-2. 在 `tool.py` 声明 `TOOL = ToolSpec(...)`；场景参数规格写在 `settings.py` 的 `SCHEMA`，挂到其他数据块上的规格列在 `settings.OBJECT_SCHEMAS`。
+2. 在 `tool.py` 声明 `TOOL = ToolSpec(...)`；场景参数规格写在 `settings.py` 的 `SCHEMA`，挂到其他数据块上的规格在 `settings.OBJECT_SCHEMAS` 汇总便于语言文件检查。
 3. 在 `source/registration.py` 导入并加入 `TOOLS`（决定注册与侧栏排列顺序）。
 
 ```python
@@ -114,11 +129,11 @@ TOOL = ToolSpec(
 
 | 位置 | 属性 | 写入方 | 含义 |
 | --- | --- | --- | --- |
-| 根集合 | `_qd_asset`、`_qd_format` | 网格破碎 | 资产 UUID 与清单格式版本（当前为 `2`） |
+| 根集合 | `_qd_asset`、`_qd_format`、`_qd_revision`、`_qd_parent_revision` | 网格破碎 / 后台作业 | 资产 UUID、清单格式版本（当前为 `3`）、作品版本标识、派生版本的父版本标识 |
 | 根集合 | `_qd_source_ref`、`_qd_source`、`_qd_source_state`、`_qd_gap`、`_qd_hollow` | 网格破碎 | 源物体 ID 指针、生成时源名、源物体原始可见性快照（含多物体 `members`）、切割间隙、空腔标记 |
 | 根集合 / 源物体 | `_qd_recipes` | 各阶段 / 管线 | 五个阶段生效参数的 JSON 持久化映射；还原到源物体时保留在源物体上以便存盘重开后一键重建 |
 | 根集合 | `_qd_physics`、`_qd_physics_rev` | 物理设置 | 生效物理配置与摘要；单调递增的物理修订号计数器（移除物理时不清空） |
-| 根集合 | `_qd_sim`、`_qd_sim_action` | 模拟烘焙 | 会话标识、物理修订号、帧范围、移动数、`anchored` 序号与成果动作指针 |
+| 根集合 | `_qd_sim`、`_qd_sim_action` | 模拟烘焙 | 会话标识、物理修订号、帧范围、移动数、`anchored` 序号、成果动作指针，以及写前求解与回读核对用的 `tracks_json`、`slots_json`、`colliders_json`、`scheduled_json`、`contacts_json` |
 | 根集合 | `_qd_rig`、`_qd_rig_collection` | 绑定构建 | 绑定记录（标识、会话与修订号、参数摘要、起动帧、骨骼映射与切换参数）与导出集合指针 |
 | 根集合 | `_qd_export` | 游戏导出 | 对应的绑定标识与已写出文件路径列表 |
 | 碎块 | `_qd_source`、`_qd_level`、`_qd_path`、`_qd_parent`、`_qd_asset` | 网格破碎 | 来源名、层级、路径、父碎块标记、所属资产 UUID |
@@ -147,7 +162,7 @@ TOOL = ToolSpec(
 | 阶段 | 未完成 | 已过期（满足任一） |
 | --- | --- | --- |
 | 破碎 | 无资产根或无碎块 | 资产路径异常 |
-| 物理 | 无 `_qd_physics` | 碎块数变化；有碎块失去刚体；资产路径异常 |
+| 物理 | 无 `_qd_physics` | 碎块数变化；有碎块失去刚体；刚体属性或刚体世界成员与生效记录不一致；资产路径异常 |
 | 模拟 | 无 `_qd_sim` 或成果动作被删 | 物理过期；物理修订号变化；会话记录缺失；同会话其他资产变动/缺失/成果不再属该会话；驱动、环境刚体或场景签名变化 |
 | 绑定 | 无 `_qd_rig` | 导出集合缺失；模拟成果缺失、会话变化、物理修订号变化或模拟已过期 |
 | 导出 | 无 `_qd_export` | 绑定标识变化；磁盘上已导出文件缺失 |
@@ -194,6 +209,7 @@ export_fbx(context, root, {"engine": "UNREAL", "directory": "D:/out"})
 | 模块 / 工具 | 公开 API 函数 |
 | --- | --- |
 | `framework.pipeline` | `rollback_to`、`rollback_unlocked`、`revert_to_source`、`purge_source_data`、`update_pipeline_steps`、`rebuild_from_source_steps`、`pending_stages` |
+| Pipeline | `inspect_geometry` |
 | MeshFracture | `generate_fragments`、`convert_parts`、`convert_uv_islands`、`fracture_steps`、`clear_fracture`、`revert_to_source`、`source_issues`、`make_asset_unique` |
 | Physics | `apply_physics`、`physics_steps`、`remove_physics`、`reset_rest`、`pin_shards`、`unpin_shards`、`clear_pinned`、`pinned_shards` |
 | Drivers | `add_driver`、`make_driver`、`remove_driver`、`plan_preview`、`affected_shards` |
@@ -205,13 +221,15 @@ export_fbx(context, root, {"engine": "UNREAL", "directory": "D:/out"})
 
 | 工具 / 框架 | 核心模块 | 职责 |
 | --- | --- | --- |
-| `framework` | `contract.py`、`pipeline.py`、`operators.py`、`ui.py`、`presets.py`、`longtask.py` | 工具与阶段契约、管线级联回退与按配方调度、通用配方载入算子、面板基类、预设与可取消长任务 |
-| Pipeline | `interaction.py`、`constants.py`、`tool.py` | 顶部管线总览面板、五阶段状态汇总、一键更新/重建、回退菜单与彻底清除算子 |
-| MeshFracture | `core/pipeline.py`、`sampling.py`、`cells.py`、`cell_objects.py`、`boolean.py`、`intersect.py` | 首次切割、递归编排、胞体构造、Exact 求交与内外复核 |
+| `application` | `review.py` | 观测作用域 `Scope`、验收器 `Reviewer` 与按依赖图合成验收配置的 `assemble` |
+| `blender` | `observations.py`、`jobs.py`、`editing.py`、`delivery.py`、`preview.py` | 源物体状态基线、后台作业执行与验收、版本化编辑与驱动预览、FBX 导出回读、整段动画渲染与回读 |
+| `framework` | `contract.py`、`pipeline.py`、`operators.py`、`ui.py`、`presets.py`、`preset_files.py`、`longtask.py`、`constants.py` | 工具与阶段契约、管线级联回退与按配方调度、通用配方载入算子、面板基类、预设与可取消长任务 |
+| Pipeline | `api.py`、`interaction.py`、`constants.py`、`tool.py` | 管线总览面板、五阶段状态汇总、一键更新/重建、回退菜单、彻底清除与几何验收入口 |
+| MeshFracture | `observations.py`、`core/pipeline.py`、`sampling.py`、`cells.py`、`cell_objects.py`、`boolean.py`、`intersect.py` | 首次切割、递归编排、胞体构造、Exact 求交与内外复核 |
 | MeshFracture | `core/operand.py`、`selection.py`、`uncut.py`、`point_colors.py`、`cleanup.py`、`islands.py` | 临时操作数、选中部件过滤、不切部件放置、点域颜色换算、孤岛拆分与共面合并 |
 | MeshFracture | `core/parts.py`、`uv_split.py`、`overlap.py`、`materials.py`、`interior.py`、`naming.py`、`diagnosis.py`、`isolation.py`、`recursion.py`、`allocation.py` | 部件转碎块、UV 岛配对与侧壁条带 UV、重叠检测、断面收尾、命名、体检与隔离 |
-| Physics | `core/apply.py` | 刚体建立、质心原点偏移与无损还原、复合形状子块补偿、静止姿态、材料写入、手动固定管理与事务回滚 |
+| Physics | `observations.py`、`core/apply.py` | 刚体验收采集、刚体建立、质心原点偏移与无损还原、复合形状子块补偿、静止姿态、材料写入、手动固定管理与事务回滚 |
 | Drivers | `api.py`、`interaction.py`、`preview.py` | 驱动增删改、受影响碎块与视口计划预览（箭头、锚定十字、弹道路径与撞击标记） |
-| Simulation | `core/session.py`、`blocking.py`、`bake.py`、`keys.py`、`flight.py`、`ground.py`、`reset.py` | 会话编译、受阻判定、事务烘焙、关键帧交接、弹体动画、预设地面与复位 |
-| Rig | `core/tracks.py`、`partition.py`、`bones.py`、`merge.py`、`transfer.py`、`swap.py`、`interior.py`、`seamless.py`、`build.py`、`check.py` | 轨迹读取、Morton 划分、建骨架与蒙皮、轨迹换算、原物体切换、断面 UV、静止整体合并与逐帧校验 |
-| GameExport | `core/fbx.py` | 目标路径解析、动画范围平移、终局静态姿态烘焙、骨架临时改名与 FBX 导出封装 |
+| Simulation | `observations.py`、`core/session.py`、`blocking.py`、`bake.py`、`keys.py`、`flight.py`、`ground.py`、`reset.py` | 会话编译、受阻判定、事务烘焙、关键帧交接、弹体动画、预设地面与复位 |
+| Rig | `observations.py`、`core/tracks.py`、`partition.py`、`bones.py`、`merge.py`、`transfer.py`、`swap.py`、`interior.py`、`seamless.py`、`build.py`、`check.py` | 轨迹读取、Morton 划分、建骨架与蒙皮、轨迹换算、原物体切换、断面 UV、静止整体合并与逐帧校验 |
+| GameExport | `observations.py`、`core/fbx.py` | 导出文件验收采集、目标路径解析、动画范围平移、终局静态姿态烘焙、骨架临时改名与 FBX 导出封装 |

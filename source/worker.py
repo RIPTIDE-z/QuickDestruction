@@ -19,6 +19,7 @@ def load_extension():
 
 
 def main():
+    """独立后台入口: 加载已部署扩展, 执行固定作业请求并写回结果文件"""
     folder = Path(sys.argv[sys.argv.index("--") + 1])
     request = json.loads((folder / "request.json").read_text(encoding="utf-8"))
     package = load_extension()

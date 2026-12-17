@@ -363,11 +363,23 @@ class SkinMeasurement:
 
 
 def verify_skin(context, root, frames):
+    """核对指定帧的蒙皮误差, 返回最大误差与所在帧
+
+    context Blender 上下文
+    root 资产根集合
+    frames 要核对的帧号列表
+    返回 (最大误差, 最大误差所在帧)
+    """
     result = measure_skin(context, root, frames)
     return result.maximum, result.worst_frame
 
 
 def _mapping(meshes):
+    """收集蒙皮网格上来源属性给出的顶点对应关系
+
+    meshes 导出网格序列
+    返回 [(网格物体, 碎块序号数组, 碎块内顶点序号数组), ...]
+    """
     # 每个网格的顶点到 (碎块序号, 碎块内原顶点序号) 的对应
     mapping = []
     for obj in meshes:
@@ -380,6 +392,13 @@ def _mapping(meshes):
 
 
 def _validate_mapping(mapping, items, record):
+    """核对每块非合并碎块的每个顶点恰好被蒙皮网格覆盖一次
+
+    mapping 顶点对应关系列表
+    items 资产碎块序列
+    record 绑定记录
+    返回 有效映射的顶点总数
+    """
     # 静止整体不再有逐块对应, 其他碎块的每个顶点必须恰好出现一次
     merged = set((record.get("merged") or {}).get("shards", ()))
     seen = {i: bytearray(len(obj.data.vertices)) for i, obj in enumerate(items) if i not in merged}

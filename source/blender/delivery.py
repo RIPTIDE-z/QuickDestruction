@@ -15,6 +15,11 @@ from ..tools.GameExport.errors import ExportError
 
 
 def _hierarchy(armature):
+    """记录骨架的骨骼父子关系用于回读对照
+
+    armature 骨架物体
+    返回 {骨骼名: 父骨骼名或 None}
+    """
     return {bone.name: bone.parent.name if bone.parent else None for bone in armature.data.bones}
 
 
@@ -72,6 +77,14 @@ def _sample(context, rig, meshes, frame):
 
 
 def _samples(context, root, config, files):
+    """在导出前采集各抽样帧的期望姿态与蒙皮世界包围盒
+
+    context Blender 上下文
+    root 资产根集合
+    config 导出阶段完整配方
+    files 待导出文件名到抽样帧与骨骼映射的字典
+    返回 {文件名: {帧号字符串: 样本向量}}
+    """
     values = stage_spec("export").schema.resolve(config)
     _, meshes = fbx.export_objects(root)
     result = {}
@@ -109,6 +122,13 @@ def _coverage(action, frames):
 
 
 def export(context, request, folder):
+    """执行导出计划的写入阶段, 生成 FBX 并记录样本供另一进程回读
+
+    context Blender 上下文
+    request 作业请求字典
+    folder 作业工作目录
+    返回 含导出文件与对照样本的结果字典
+    """
     lookup = asset.roots_by_id()
     roots = [lookup[ref][0] for ref in request["asset_refs"]]
     asset.validate(roots)

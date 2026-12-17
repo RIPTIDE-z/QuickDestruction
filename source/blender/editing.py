@@ -11,14 +11,21 @@ from ..domain.intent import force_fields
 from ..tools.Drivers.api import add_driver, compile_assets, make_driver
 from ..tools.MeshFracture.api import merge_shards, split_shards
 from ..tools.Physics.api import pin_shards, unpin_shards
-from .observations import fragment_ref
 
 EDITORS = {"pin": pin_shards, "unpin": unpin_shards}
 
 
 def targets(roots, edit):
+    """按碎块引用解析编辑目标, 引用必须属于当前版本且只涉及一个资产
+
+    roots 资产根集合序列
+    edit 含 operation 与 fragments 的编辑描述
+    返回 (资产根集合, 碎块列表)
+    """
     mapping = {
-        fragment_ref(root, obj): (root, obj) for root in roots for obj in asset.shards_of(root)
+        asset.fragment_ref(root, obj): (root, obj)
+        for root in roots
+        for obj in asset.shards_of(root)
     }
     refs = edit["fragments"]
     if not refs or any(ref not in mapping for ref in refs):
@@ -102,6 +109,12 @@ def _prepare_motion(obj, spec):
 
 
 def _motion(obj, spec):
+    """为独立碰撞体写入线性关键帧动作, 并在写入后回读核对
+
+    obj 目标物体
+    spec 含 motion 关键帧列表的驱动描述
+    返回 无
+    """
     _prepare_motion(obj, spec)
     keys = spec["motion"]
     if any(a["frame"] >= b["frame"] for a, b in pairwise(keys)):
@@ -148,6 +161,13 @@ def check_motion(obj, keys):
 
 
 def _new_force(context, spec, start):
+    """按创建参数在场景中新建空物体, 曲线或弹道类驱动器
+
+    context Blender 上下文
+    spec 驱动描述
+    start 模拟起始帧
+    返回 新建的驱动物体
+    """
     role = spec["role"]
     if "points" in spec:
         if role not in drivers.PATH_ROLES or {"location", "axis", "radius"} & spec.keys():
@@ -180,6 +200,13 @@ def _new_force(context, spec, start):
 
 
 def _bind(obj, spec, sources):
+    """把已有场景物体角色绑定为指定驱动并核对适用范围
+
+    obj 已有物体或 None
+    spec 驱动描述
+    sources 本次破碎源物体名称集合
+    返回 写入角色参数后的物体
+    """
     if obj is None or not can_bind(obj) or obj.name in sources:
         raise ValueError("Invalid driver reference or overlapping fracture target")
     if {"axis", "points", "location", "radius"} & spec.keys():
@@ -248,6 +275,11 @@ def predict(context, roots, simulation):
 
         # 末帧交接没有后续求解步, 仅列入排期
         def effective(frame):
+            """判断事件帧是否在有效求解窗口内, 末帧交接不计入有效位移
+
+            frame 事件帧号
+            返回 有效为真
+            """
             return timing.frame_start <= frame < simulation.get("frame_end", 90)
 
         affected = sum(any(effective(e.frame) for e in plan.events) for plan in plans)

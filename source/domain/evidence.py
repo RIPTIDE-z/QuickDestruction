@@ -18,6 +18,8 @@ class Fact:
 
 @dataclass(frozen=True)
 class Rule:
+    """一条验收规则: 指标, 比较方式, 期望值与错误码"""
+
     metric: str
     operator: str
     expected: int | float | bool

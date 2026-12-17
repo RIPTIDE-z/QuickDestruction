@@ -14,10 +14,25 @@ CACHE = {"ttlMs": 0, "cacheScope": "private"}
 
 
 def error(ref, code, message, **extra):
+    """构造 JSON-RPC 错误响应
+
+    ref 请求 id
+    code JSON-RPC 错误码
+    message 错误说明
+    extra 附加错误数据
+    返回 响应字典
+    """
     return {"jsonrpc": "2.0", "id": ref, "error": {"code": code, "message": message, **extra}}
 
 
 def _tool(service, params, ref):
+    """把一次 tools/call 请求转给服务并包装为 MCP 工具结果
+
+    service 工具服务
+    params 请求参数, 含 name 与 arguments
+    ref 请求 id
+    返回 MCP 结果字典或错误响应
+    """
     name = params.get("name")
     arguments = params.get("arguments", {})
     if not isinstance(name, str) or not isinstance(arguments, dict):
@@ -44,6 +59,12 @@ def _tool(service, params, ref):
 
 
 def dispatch(service, request):
+    """处理一条已解码的 JSON-RPC 请求
+
+    service 工具服务
+    request 解码后的请求字典
+    返回 响应字典; 通知请求返回 None
+    """
     if (
         not isinstance(request, dict)
         or request.get("jsonrpc") != "2.0"

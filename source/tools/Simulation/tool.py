@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-from ...blender.observations import PLAYBACK
 from ...common.status import simulation_status
 from ...domain.evidence import Rule
 from ...framework.contract import StageSpec, ToolSpec
@@ -19,6 +18,7 @@ from .interaction import (
     register_cache_hooks,
     unregister_cache_hooks,
 )
+from .observations import PLAYBACK
 from .settings import SCHEMA
 
 STAGE = StageSpec(

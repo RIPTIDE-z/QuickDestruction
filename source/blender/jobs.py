@@ -6,13 +6,14 @@ from pathlib import Path
 
 import bpy
 
+from ..application.review import Scope, assemble
 from ..common import asset, busy, drivers, shards
 from ..common.status import keyframe_issues
 from ..domain.intent import OVERRIDES, force_fields, recipes
 from ..framework import pipeline
 from ..tools.MeshFracture.api import source_issues
 from . import delivery, editing, preview
-from .observations import Scope, object_state
+from .observations import object_state
 
 
 class RequestError(Exception):
@@ -34,6 +35,10 @@ def _build_identity():
 
 
 def _check_build(plan):
+    """拒绝由不同 Blender 构建或扩展源码产生的计划
+
+    plan 含 build_id 的计划字典
+    """
     if plan.get("build_id") != _build_identity():
         raise RequestError(
             "BUILD_CHANGED", "Blender or extension changed. Rebuild from the original input"
@@ -46,6 +51,11 @@ def _ref(snapshot, name):
 
 
 def _blockers(obj):
+    """列出源网格不适合直接切割的原因
+
+    obj 待检查物体
+    返回 阻断原因字符串列表
+    """
     flags = []
     if obj.library or not obj.is_editable or obj.data.users != 1:
         flags.append("SHARED_OR_LINKED")
@@ -138,11 +148,22 @@ def inspect_scene(context, snapshot):
 
 
 def _bake_span(root):
+    """读取资产烘焙的起止帧, 没有模拟成果时返回 None
+
+    root 资产根集合
+    返回 [起始帧, 结束帧] 或 None
+    """
     record = asset.sim_record(root)
     return [record["frame_start"], record["frame_end"]] if record else None
 
 
 def _source(context, args):
+    """按快照引用找到唯一源网格并核对输入条件
+
+    context Blender 上下文
+    args 含 snapshot_ref 与 source_ref
+    返回 源网格物体
+    """
     matches = [
         o
         for o in context.view_layer.objects
@@ -183,6 +204,12 @@ def _sources(context, args):
 
 
 def _check_edit(roots, edit, dirty):
+    """验证局部编辑与计划阶段兼容, 并把所属资产的物理标记为待重算
+
+    roots 资产根集合序列
+    edit 编辑描述或 None
+    dirty 资产标识到脏阶段集合的映射
+    """
     if not edit:
         return
     if any("fracture" in stages for stages in dirty.values()):
@@ -219,6 +246,7 @@ def _configure(context, args, sources, required):
         raise RequestError("INVALID_PARAMETER", "frame_start must precede end_frame")
 
     def reference(name):
+        """把场景对象名转成只在本次快照内有效的稳定引用"""
         return _ref(args["snapshot_ref"], name)
 
     try:
@@ -271,7 +299,12 @@ def _resolve(context, args):
     }
     return {
         "execute": list(pending),
-        "checks": [rule.code for rule in pipeline.reviewer().profiles[target].rules],
+        "checks": [
+            rule.code
+            for rule in assemble(pipeline.ordered_stages(), pipeline.product_graph)
+            .profiles[target]
+            .rules
+        ],
         "build_id": _build_identity(),
         "edit": args.get("edit"),
         "sources": sources,
@@ -302,12 +335,18 @@ def _apply_drivers(context, args, plan):
 
 
 def _plan(context, args):
+    """预检入口: 解析配置并在隔离副本应用驱动后返回计划
+
+    context Blender 上下文
+    args 计划参数
+    返回 计划字典
+    """
     return _apply_drivers(context, args, _resolve(context, args))
 
 
 def _review(context, roots, target, source):
     """每个成员要独立达标, 总数不能掩盖其中一个资产失败"""
-    inspector = pipeline.reviewer()
+    inspector = assemble(pipeline.ordered_stages(), pipeline.product_graph)
     reports = []
     for root in roots:
         report = inspector.review(target, Scope(context, root), source)
@@ -349,6 +388,11 @@ def _drain(steps, folder):
 
 
 def _root(ref):
+    """按资产标识找到唯一的根集合并校验资产
+
+    ref 资产标识
+    返回 资产根集合
+    """
     roots = asset.roots_by_id().get(ref, [])
     if len(roots) != 1:
         raise RequestError("AMBIGUOUS_ASSET", "Missing or duplicated asset identity")
@@ -371,6 +415,13 @@ def _fingerprints(report):
 
 
 def _execute(context, request, folder):
+    """执行构建计划: 校验现场, 持锁运行阶段生成器, 保存候选并验收
+
+    context Blender 上下文
+    request 作业请求字典
+    folder 作业工作目录
+    返回 含资产引用, 基线, 验收报告与指纹的字典
+    """
     plan = request["plan"]
     parent = request["arguments"].get("parent")
     baseline = (
@@ -487,6 +538,13 @@ def _verify(context, request):
 
 
 def _predict(context, request, _folder):
+    """后台预测入口: 只编译驱动计划, 不执行烘焙
+
+    context Blender 上下文
+    request 含 asset_refs 与 simulation 配置
+    _folder 工作目录, 不使用
+    返回 预测结果字典
+    """
     return editing.predict(
         context, [_root(ref) for ref in request["asset_refs"]], request["simulation"]
     )
@@ -494,6 +552,13 @@ def _predict(context, request, _folder):
 
 # 每个受信适配器都接收同一运行现场, 未注册名称不能进入 Blender
 def _animation_plan(context, request, _folder):
+    """生成整段审阅的时间线描述与构建标识
+
+    context Blender 上下文
+    request 审阅请求字典
+    _folder 工作目录, 不使用
+    返回 含 timeline 与 build_id 的字典
+    """
     try:
         return {"timeline": preview.describe(context, request), "build_id": _build_identity()}
     except ValueError as error:
