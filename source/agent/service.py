@@ -558,7 +558,8 @@ class Service:
                     "qd_verify requires an artifact_ref from a successful published job",
                 ) from error
             raise
-        return self.submit(args)
+        request = {**args, "check_profile": args.get("check_profile", "full")}
+        return self.submit(request)
 
     def cancel(self, args):
         """请求取消尚未发布的作业

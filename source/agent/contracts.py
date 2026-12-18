@@ -513,5 +513,6 @@ def builtins_for(service):
                 "request_key": KEY,
                 "check_profile": choice("fracture_basic", "full"),
             },
+            ("check_profile",),
         ),
     )

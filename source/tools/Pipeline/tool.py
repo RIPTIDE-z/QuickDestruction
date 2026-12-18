@@ -6,6 +6,8 @@ from ...framework.contract import ToolSpec
 from .constants import TOOL_ID
 from .interaction import (
     QD_PIPELINE_MT_rollback,
+    QD_PIPELINE_OT_copy_http_config,
+    QD_PIPELINE_OT_copy_http_start_command,
     QD_PIPELINE_OT_copy_mcp_config,
     QD_PIPELINE_OT_copy_start_command,
     QD_PIPELINE_OT_inspect,
@@ -22,6 +24,8 @@ TOOL = ToolSpec(
         QD_PIPELINE_OT_inspect,
         QD_PIPELINE_OT_copy_mcp_config,
         QD_PIPELINE_OT_copy_start_command,
+        QD_PIPELINE_OT_copy_http_config,
+        QD_PIPELINE_OT_copy_http_start_command,
         QD_PIPELINE_OT_update,
         QD_PIPELINE_OT_rollback,
         QD_PIPELINE_OT_purge,

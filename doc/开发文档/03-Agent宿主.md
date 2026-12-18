@@ -59,7 +59,24 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 
 ## 接入 MCP
 
-把 MCP 客户端命令设为 Python 3.13，参数指向扩展内 `agent/launch.py`，参数等价于 `python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> serve`。使用本地 stdio 和 2026-07-28 修订。调用者需要从操作员那里取得 `input_ref`；不开放让模型自行登记路径、修改源码、执行表达式或指定覆盖文件的工具。旧握手客户端请使用 CLI。不要在多个互不信任的用户之间共用工作区。
+### stdio
+
+把 MCP 客户端命令设为 Python 3.13，参数指向扩展内 `agent/launch.py`，参数等价于 `python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> serve`。使用本地 stdio 和 2026-07-28 修订。
+
+### Streamable HTTP 常驻服务
+
+需要在多个客户端间共享一套本地服务时，改用：
+
+```text
+python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> http --host 127.0.0.1 --port 8765
+```
+
+- 端点固定为 `http://<host>:<port>/mcp`；`--host` 只接受环回地址（默认 `127.0.0.1`）。
+- 首次启动会在工作区生成高熵 token 文件 `<workspace>/.http-token`，服务状态写入 `<workspace>/.http-state.json`（含实际 URL、端口和 PID，不包含 token）。
+- 每个 HTTP 请求都需携带 `Authorization: Bearer <token>`；同时校验 `Host` 与 `Origin`，只允许本机环回来源，拒绝任意网页跨站调用。
+- 默认每 60 秒最多 180 个请求、请求体上限 4 MiB、同步 worker 并发 2；请求带 `Accept: text/event-stream` 时按 SSE 返回单条响应，否则返回 JSON。通知请求返回 HTTP 202 且无响应体。
+- HTTP 传输与 stdio 共用 `source/agent/mcp.py` 的协议分发、工具契约、`Service` 和 `Store`。`Mcp-Session-Id` 只用于传输会话复用，不是身份凭证；客户端断开连接不会取消已受理的作业，取消仍需 `qd_cancel`。
+- 启动命令和 HTTP 客户端配置可通过 Blender 面板的“复制 HTTP 启动命令”与“复制 HTTP MCP 配置”生成。调用者需要从操作员那里取得 `input_ref`；不开放让模型自行登记路径、修改源码、执行表达式或指定覆盖文件的工具。旧握手客户端请使用 CLI。不要在多个互不信任的用户之间共用工作区。
 
 | 任务 | 操作与下一步 |
 |---|---|
@@ -71,7 +88,7 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 | 预测驱动 | qd_preview_motion。传物理或动画作品的 artifact_ref，查看预编译事件和每帧模拟秒。动态碰撞需要烘焙；affected 为 null 表示尚不可知 |
 | 执行 | qd_run。所有计划都必须在有效期内首次提交；拿到作业编号并不代表成功 |
 | 检查 | qd_job。先看 execution、verification、publication，再看 checks。附带 evidence_ref 可以展开每个碎块或轨迹的明细 |
-| 复核 | qd_verify。artifact_ref 必须是成功发布作业返回的成果引用，不能传 qd_inspect 的资产引用。fracture_basic 只验收几何，full 会复查该交付目标的依赖。复核不会生成新模型 |
+| 复核 | qd_verify。artifact_ref 必须是成功发布作业返回的成果引用，不能传 qd_inspect 的资产引用。check_profile 可省略，默认 full；fracture_basic 只验收几何，full 会复查该交付目标的依赖。复核不会生成新模型 |
 | 方案差异 | qd_compare。输入两个同源、同宿主、同帧、同目标的产物编号，差值方向是右减左 |
 | 单帧快照 | qd_view。传已发布模型的 artifact_ref、frame、view。按当前碎块姿态单独取景，适合放大查看细节 |
 | 整段审阅 | qd_plan_animation 规划连续帧和视角。qd_run 提交，qd_job 跟踪并查看验收，qd_frame 取回原始帧号对应的图片和实测数据 |

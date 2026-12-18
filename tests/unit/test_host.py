@@ -36,6 +36,38 @@ def test_requests(tmp_path):
         decode('{"seed":NaN}')
 
 
+def test_tool_io_error_feedback(tmp_path):
+    """工具内部文件系统异常应转成稳定错误码而不是协议崩溃"""
+    from source.agent.mcp import NS, VERSION
+
+    service = Service(Store(tmp_path), Path(sys.executable))
+
+    def fail(_arguments):
+        raise OSError("disk issue")
+
+    service.install(Tool(fail, {"ok": "boolean"}, "qd_fail", "Fail", {}))
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "qd_fail",
+            "arguments": {},
+            "_meta": {NS + "protocolVersion": VERSION, NS + "clientCapabilities": {}},
+        },
+    }
+    result = dispatch(service, request)["result"]
+    assert result["isError"] and result["structuredContent"]["code"] == "LOCAL_IO_ERROR"
+
+
+def test_verify_profile_default(tmp_path):
+    """qd_verify 的 check_profile 可省略, 文档声明的默认 full 应体现在 schema 中"""
+    service = Service(Store(tmp_path), Path(sys.executable))
+    verify = service.tools["qd_verify"]
+    assert "check_profile" in verify.optional
+    assert "check_profile" not in verify.definition()["inputSchema"]["required"]
+
+
 def test_extension_tool(tmp_path):
     """注入新工具, 校验输入、结果和同名冲突, 无需修改宿主分派逻辑"""
     LOG.info("插件注入与返回值错误的拦截")

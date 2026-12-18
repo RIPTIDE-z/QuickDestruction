@@ -1,6 +1,8 @@
 """交互层 - 顶部资产管线总览面板, 一键更新/按配方重建, 级联回退菜单与彻底清除算子"""
 
+import json
 import sys
+from pathlib import Path
 from typing import ClassVar
 
 import bpy
@@ -10,7 +12,19 @@ from bpy.types import Menu, Operator, Panel
 from ...common import asset, busy
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
-from ...framework.agent_config import mcp_config, package_root_for, start_command
+from ...framework.agent_config import (
+    HTTP_HOST,
+    HTTP_PORT,
+    ensure_http_token,
+    http_mcp_config,
+    http_start_command,
+    http_url,
+    mcp_config,
+    package_root_for,
+    start_command,
+    state_path,
+    token_path,
+)
 from ...framework.constants import CONTEXT as FRAMEWORK_CONTEXT
 from ...framework.longtask import LongTaskOperator
 from ...framework.operators import ToolOperator
@@ -118,6 +132,62 @@ class QD_PIPELINE_OT_copy_start_command(ToolOperator, Operator):
         python, launch, workspace, blender = _agent_launch_paths()
         context.window_manager.clipboard = start_command(python, launch, workspace, blender)
         return tr_report(CONTEXT, "Copied Agent start command to clipboard")
+
+
+def _http_connection(workspace):
+    """读取已有 HTTP 服务状态或生成默认连接参数
+
+    workspace 作业工作区目录
+    返回 (URL, token 文件路径, token)
+    """
+    workspace = Path(workspace)
+    state_file = state_path(workspace)
+    if state_file.is_file():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            url = state["url"]
+            token_file = Path(state.get("token_file", token_path(workspace)))
+        except (OSError, ValueError, KeyError, TypeError):
+            url, token_file = http_url(HTTP_HOST, HTTP_PORT), token_path(workspace)
+    else:
+        url, token_file = http_url(HTTP_HOST, HTTP_PORT), token_path(workspace)
+    token = ensure_http_token(token_file)
+    return url, token_file, token
+
+
+class QD_PIPELINE_OT_copy_http_config(ToolOperator, Operator):
+    """把可直接粘贴到支持 HTTP MCP 的客户端配置复制到剪贴板"""
+
+    bl_idname = "qd_pipeline.copy_http_config"
+    bl_label = "Copy HTTP MCP Config"
+    bl_description = "Copy an HTTP MCP client configuration with the local URL and Bearer token"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"INTERNAL"}
+
+    def run(self, context):
+        """生成并复制 HTTP MCP 配置 JSON, 必要时创建本地 token"""
+        _python, _launch, workspace, _blender = _agent_launch_paths()
+        url, _token_file, token = _http_connection(workspace)
+        context.window_manager.clipboard = http_mcp_config(url, token)
+        return tr_report(CONTEXT, "Copied HTTP MCP configuration to clipboard")
+
+
+class QD_PIPELINE_OT_copy_http_start_command(ToolOperator, Operator):
+    """把启动常驻 HTTP MCP 服务的命令复制到剪贴板"""
+
+    bl_idname = "qd_pipeline.copy_http_start_command"
+    bl_label = "Copy HTTP Start Command"
+    bl_description = "Copy a PowerShell command that starts the local HTTP MCP service"
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"INTERNAL"}
+
+    def run(self, context):
+        """生成并复制 HTTP 服务启动命令"""
+        python, launch, workspace, blender = _agent_launch_paths()
+        context.window_manager.clipboard = http_start_command(
+            python, launch, workspace, blender, host=HTTP_HOST, port=HTTP_PORT
+        )
+        return tr_report(CONTEXT, "Copied HTTP start command to clipboard")
 
 
 class QD_PIPELINE_OT_update(LongTaskOperator, Operator):
@@ -405,3 +475,6 @@ class QD_PIPELINE_PT_main(ToolPanel, Panel):
         agent_row = layout.row(align=True)
         agent_row.operator(QD_PIPELINE_OT_copy_mcp_config.bl_idname, icon="COPYDOWN")
         agent_row.operator(QD_PIPELINE_OT_copy_start_command.bl_idname, icon="CONSOLE")
+        http_row = layout.row(align=True)
+        http_row.operator(QD_PIPELINE_OT_copy_http_config.bl_idname, icon="URL")
+        http_row.operator(QD_PIPELINE_OT_copy_http_start_command.bl_idname, icon="PLAY")

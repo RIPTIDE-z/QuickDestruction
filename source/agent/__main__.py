@@ -4,8 +4,8 @@ import argparse
 import sys
 
 from .contracts import Fault
-from .mcp import serve
 from .service import Service
+from .stdio import serve
 from .storage import Store, decode, encode
 
 
@@ -20,11 +20,30 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("register").add_argument("file")
     commands.add_parser("serve")
+    http = commands.add_parser("http")
+    http.add_argument("--host", default="127.0.0.1")
+    http.add_argument("--port", type=int, default=8765)
+    http.add_argument("--token-file")
     commands.add_parser("list")
     call = commands.add_parser("call")
     call.add_argument("name")
     call.add_argument("arguments", nargs="?", help="JSON 参数, 省略时从标准输入读取")
     args = parser.parse_args()
+    if args.command == "http":
+        from .http_transport import serve as serve_http
+
+        try:
+            serve_http(
+                args.workspace,
+                args.blender,
+                host=args.host,
+                port=args.port,
+                token_file=args.token_file,
+            )
+        except (OSError, ValueError) as exc:
+            print(encode({"message": str(exc)}), file=sys.stderr)
+            sys.exit(1)
+        return
     service = Service(Store(args.workspace), args.blender)
     if args.command == "serve":
         serve(service)

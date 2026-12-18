@@ -1,6 +1,7 @@
-"""MCP 2026-07-28 本地 stdio 适配, 每条请求显式携带能力和版本"""
+"""MCP 2026-07-28 协议核心, 与具体传输隔离, 每条请求显式携带能力和版本"""
 
 import sys
+import threading
 import time
 import traceback
 from collections import deque
@@ -11,6 +12,37 @@ from .storage import decode, encode
 VERSION = "2026-07-28"
 NS = "io.modelcontextprotocol/"
 CACHE = {"ttlMs": 0, "cacheScope": "private"}
+
+
+class RequestWindow:
+    """滑动时间窗口内的请求数量限制, 供 stdio 和 HTTP 传输共用"""
+
+    def __init__(self, limit=180, seconds=60.0):
+        """设置窗口容量与时长
+
+        limit 窗口内允许的最大请求数
+        seconds 窗口时长, 秒
+        """
+        self.limit = limit
+        self.seconds = seconds
+        # 线程锁保护同一窗口被多个 HTTP 连接并发访问
+        self._lock = threading.Lock()
+        # 已受理请求的时间戳队列
+        self._calls = deque()
+
+    def allow(self):
+        """尝试占用一个请求名额, 超限或刚超窗口时清理旧记录
+
+        返回 允许为真
+        """
+        with self._lock:
+            now = time.monotonic()
+            while self._calls and now - self._calls[0] > self.seconds:
+                self._calls.popleft()
+            if len(self._calls) >= self.limit:
+                return False
+            self._calls.append(now)
+            return True
 
 
 def error(ref, code, message, **extra):
@@ -45,6 +77,12 @@ def _tool(service, params, ref):
     except Fault as exc:
         failed = True
         data = exc.response()
+        if name.startswith("qd_plan_"):
+            data.update(ready=False, plan_ref=None, writes=[], expires_in_s=0)
+    except OSError:
+        # 文件系统或 worker 启动异常统一转为工具错误, 不向客户端泄露路径
+        failed = True
+        data = {"code": "LOCAL_IO_ERROR", "message": "Local operation failed"}
         if name.startswith("qd_plan_"):
             data.update(ready=False, plan_ref=None, writes=[], expires_in_s=0)
     image = data.pop("image", None)
@@ -114,30 +152,24 @@ def dispatch(service, request):
     }
 
 
-def serve(service):
-    """有限请求窗口保护本地进程, stdout 仅输出协议消息"""
-    calls = deque()
-    for line in sys.stdin.buffer:
-        ref = None
+def handle_message(service, raw, *, window=None):
+    """校验一条原始 JSON 消息并交给协议分发, 不依赖具体传输
+
+    service 工具服务
+    raw 原始请求字节
+    window 可选的请求窗口; 提供时只在有请求 id 的消息上计数
+    返回 响应字典; 通知请求返回 None
+    """
+    ref = None
+    try:
         try:
-            try:
-                request = decode(line.decode("utf-8"))
-            except (ValueError, RecursionError):
-                response = error(None, -32700, "Parse error")
-            else:
-                ref = request.get("id") if isinstance(request, dict) else None
-                now = time.monotonic()
-                while calls and now - calls[0] > 60:
-                    calls.popleft()
-                if len(calls) >= 180 and ref is not None:
-                    response = error(ref, -32000, "Too many requests")
-                else:
-                    if ref is not None:
-                        calls.append(now)
-                    response = dispatch(service, request)
-        except Exception:
-            traceback.print_exc(file=sys.stderr)
-            response = error(ref, -32603, "Internal error")
-        if response is not None:
-            sys.stdout.buffer.write((encode(response) + "\n").encode("utf-8"))
-            sys.stdout.buffer.flush()
+            request = decode(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return error(None, -32700, "Parse error")
+        ref = request.get("id") if isinstance(request, dict) else None
+        if window is not None and ref is not None and not window.allow():
+            return error(ref, -32000, "Too many requests")
+        return dispatch(service, request)
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        return error(ref, -32603, "Internal error")

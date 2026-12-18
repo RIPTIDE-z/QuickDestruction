@@ -1,6 +1,6 @@
 # 使用本地 Agent 工具
 
-QuickDestruction 自带本地 Agent 宿主。安装插件后，在 3D 视图侧栏的“破坏管线”面板底部点击“复制 MCP 配置”或“复制启动命令”，即可把配置粘贴到 MCP 客户端或 PowerShell；不需要另外部署后端。
+QuickDestruction 自带本地 Agent 宿主。安装插件后，在 3D 视图侧栏的“破坏管线”面板底部点击“复制 MCP 配置”或“复制启动命令”，即可通过 stdio 把配置粘贴到 MCP 客户端或 PowerShell；也可以点击“复制 HTTP MCP 配置”旁配“复制 HTTP 启动命令”使用本地常驻 HTTP 服务。不需要另外部署后端。
 
 ## 一键接入 MCP
 
@@ -14,6 +14,14 @@ QuickDestruction 自带本地 Agent 宿主。安装插件后，在 3D 视图侧�
 ```powershell
 # 在 Blender 面板点击“复制启动命令”，然后在 PowerShell 中粘贴并回车
 ```
+
+### 常驻 HTTP MCP 服务
+
+需要多个 AI 客户端连接同一个本地服务时：
+
+1. 点击“复制 HTTP 启动命令”，在 PowerShell 中运行。默认只监听 `127.0.0.1:8765`，MCP 端点为 `http://127.0.0.1:8765/mcp`；服务会把实际 URL 和 token 文件路径写入工作区 `.http-state.json`，token 在 `.http-token`。
+2. 点击“复制 HTTP MCP 配置”，把生成的 JSON（其中 `url` 指向 `/mcp`，并带有本地 `Authorization: Bearer <token>` 头）粘贴到支持 Streamable HTTP 的 MCP 客户端。
+3. 每个请求都会检查 token、Host 和 Origin；默认只允许本机访问。多个客户端共享同一个 `--workspace`，同一工作区提交时仍按 `BUSY` 限制为单计算作业。
 
 ## 使用前准备
 

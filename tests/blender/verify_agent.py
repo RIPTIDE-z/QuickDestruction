@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,6 +71,88 @@ class Client:
                 return state
             time.sleep(1)
         raise AssertionError("Job did not terminate")
+
+
+class HttpClient:
+    """通过本地 HTTP MCP 传输调用同一套工具, 用于验证 stdio/HTTP 等价和共享工作区"""
+
+    def __init__(self, command, workspace, blender):
+        """启动独立 HTTP 服务进程并等待状态文件出现
+
+        command Python 与 launch.py 路径序列
+        workspace 工作区目录
+        blender Blender 可执行文件路径
+        """
+        self.process = subprocess.Popen(
+            [
+                *command,
+                "--workspace",
+                str(workspace),
+                "--blender",
+                str(blender),
+                "http",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        state_file = workspace / ".http-state.json"
+        start = time.monotonic()
+        while not state_file.is_file() and time.monotonic() - start < 20:
+            time.sleep(0.1)
+        if not state_file.is_file():
+            raise AssertionError("HTTP service did not start")
+        self.state = json.loads(state_file.read_text(encoding="utf-8"))
+        self.url = self.state["url"]
+        self.token = (workspace / ".http-token").read_text(encoding="utf-8").strip()
+        self.count = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+    def rpc(self, method, **params):
+        """发送一条带协议元数据的 JSON-RPC 请求"""
+        self.count += 1
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        body = json.dumps(
+            {"id": self.count, "jsonrpc": "2.0", "method": method, "params": params}
+        ).encode()
+        request = urllib.request.Request(
+            self.url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            answer = json.loads(response.read())
+        assert answer["id"] == self.count and answer["result"]["resultType"] == "complete", answer
+        return answer["result"]
+
+    def call(self, name, **args):
+        """经 HTTP 调用工具并取得结构化结果"""
+        data = self.rpc("tools/call", name=name, arguments=args)
+        result = data["structuredContent"]
+        assert json.loads(data["content"][0]["text"]) == result
+        assert not data["isError"], result
+        return result
 
 
 def verify(blender, workspace):
@@ -266,6 +350,27 @@ def verify(blender, workspace):
         preview = client.call("qd_preview_motion", artifact_ref=grouped["artifact_ref"])
         assert not preview["baked"] and len(preview["prediction"]) == 2
         assert grouped["verification"] == "passed" and len(grouped["asset_refs"]) == 2, grouped
+    print("HTTP 常驻服务与 stdio 共用工作区, 验证发现、工具调用和会话鉴权")
+    with HttpClient(
+        [sys.executable, str(ROOT / "source" / "agent" / "launch.py")], workspace, blender
+    ) as http:
+        assert "tools" in http.rpc("server/discover")["capabilities"]
+        assert "qd_run" in {tool["name"] for tool in http.rpc("tools/list")["tools"]}
+        inspect_http = http.call("qd_inspect", input_ref=entry["input_ref"])
+        assert inspect_http["snapshot_ref"]
+        # 错误 token 必须被拒绝
+        bad = urllib.request.Request(
+            http.url,
+            data=b"{}",
+            headers={"Authorization": "Bearer wrong", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(bad, timeout=5)
+            rejected = False
+        except urllib.error.HTTPError as error:
+            rejected = error.code == 401
+        assert rejected
     assert path.read_bytes() == original
     print("ALL PASS")
 

@@ -694,7 +694,7 @@ def supervise(store, ref, blender):
             intent = decode(job["intent"])
             path, manifest = published(store, intent["artifact_ref"])
             proof = manifest["proof"]
-            if intent["check_profile"] == "fracture_basic":
+            if intent.get("check_profile", "full") == "fracture_basic":
                 proof["plan"]["target"] = "fracture"
             summary = _verify(store, ref, blender, path, proof)
             store.finish(ref, summary)
