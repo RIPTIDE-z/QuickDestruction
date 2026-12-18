@@ -14,7 +14,7 @@ copyright = [
 
 [permissions]
 files = "Read and write presets and export FBX files"
-clipboard = "Copy the local Agent MCP configuration and launch command"
+clipboard = "Copy MCP configuration, launch command and file reference"
 
 [build]
 # Python caches are not extension runtime files

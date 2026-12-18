@@ -184,5 +184,5 @@ ROLE_FIELDS = {
 
 
 def force_fields(role):
-    """宿主、场景检查和编辑共用同一份公开字段"""
+    """MCP 服务、场景检查和编辑共用同一份公开字段"""
     return ["enabled", *(key for group in ROLE_FIELDS[role] for key in group)]

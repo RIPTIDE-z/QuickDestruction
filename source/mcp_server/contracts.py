@@ -467,6 +467,13 @@ def builtins_for(service):
             ("cursor",),
         ),
         Tool(
+            service.inputs,
+            {"inputs": "array"},
+            "qd_inputs",
+            "列出操作员已从 Blender 登记的文件, 只返回 input_ref 和文件名, 不开放任意本地路径。",
+            {},
+        ),
+        Tool(
             service.plan,
             PLAN_RESULT,
             "qd_plan_fracture",

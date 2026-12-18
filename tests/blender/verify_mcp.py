@@ -1,6 +1,6 @@
-"""真实 stdio 客户端与 Blender 组合验收, 不使用开发机面板设置或选区
+"""扩展内置 MCP 的真实 stdio 客户端与 Blender 组合验收, 不使用开发机设置或选区
 
-宿主 Python 执行本文件并传入 Blender 路径, Blender 本身只负责构造输入夹具
+普通 Python 执行本文件并传入 Blender 路径, Blender 本身只负责构造输入夹具
 """
 
 import json
@@ -13,6 +13,9 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from source.mcp_server.service import register_file  # noqa: E402
 
 
 def fixture():
@@ -79,7 +82,7 @@ class HttpClient:
     def __init__(self, command, workspace, blender):
         """启动独立 HTTP 服务进程并等待状态文件出现
 
-        command Python 与 launch.py 路径序列
+        command Python 与 MCP launch.py 路径序列
         workspace 工作区目录
         blender Blender 可执行文件路径
         """
@@ -175,17 +178,20 @@ def verify(blender, workspace):
     original = path.read_bytes()
     command = [
         sys.executable,
-        str(ROOT / "source" / "agent" / "launch.py"),
+        str(ROOT / "source" / "mcp_server" / "launch.py"),
         "--workspace",
         str(workspace),
         "--blender",
         blender,
     ]
-    entry = json.loads(subprocess.check_output([*command, "register", str(path)]))
+    entry = register_file(workspace, path, blender)
     with Client(command) as client:
         print("检查工具目录与明确目标")
         assert "tools" in client.rpc("server/discover")["capabilities"]
         assert "qd_run" in {t["name"] for t in client.rpc("tools/list")["tools"]}
+        registered = client.call("qd_inputs")["inputs"]
+        assert registered == [{"input_ref": entry["input_ref"], "name": path.name}], registered
+        assert str(path) not in json.dumps(registered)
         inspected = client.call("qd_inspect", **entry)
         target = next(s for s in inspected["sources"] if s["label"] == "Wall")
         args = {
@@ -352,7 +358,7 @@ def verify(blender, workspace):
         assert grouped["verification"] == "passed" and len(grouped["asset_refs"]) == 2, grouped
     print("HTTP 常驻服务与 stdio 共用工作区, 验证发现、工具调用和会话鉴权")
     with HttpClient(
-        [sys.executable, str(ROOT / "source" / "agent" / "launch.py")], workspace, blender
+        [sys.executable, str(ROOT / "source" / "mcp_server" / "launch.py")], workspace, blender
     ) as http:
         assert "tools" in http.rpc("server/discover")["capabilities"]
         assert "qd_run" in {tool["name"] for tool in http.rpc("tools/list")["tools"]}

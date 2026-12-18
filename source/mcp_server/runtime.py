@@ -1,4 +1,4 @@
-"""宿主进程控制与发布, 任务之间不共享 Blender 模块或场景对象"""
+"""MCP 作业进程控制与发布, 任务之间不共享 Blender 模块或场景对象"""
 
 import os
 import shutil
@@ -75,7 +75,7 @@ def launch(store, ref, blender):
     command = [
         sys.executable,
         "-m",
-        f"{PACKAGE}.agent.supervisor",
+        f"{PACKAGE}.mcp_server.supervisor",
         str(store.root),
         ref,
         str(blender),

@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from source.agent.http_transport import MAX_BODY, create_server
-from source.agent.mcp import NS, VERSION, dispatch
+from source.mcp_server.http_transport import MAX_BODY, create_server
+from source.mcp_server.mcp import NS, VERSION, dispatch
 
 LOG = logging.getLogger(__name__)
 

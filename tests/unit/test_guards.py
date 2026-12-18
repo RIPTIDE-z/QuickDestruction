@@ -145,7 +145,7 @@ def test_tools_do_not_import_each_other():
 
 
 def test_layer_direction():
-    """纯领域与应用层不接触宿主, 工具不反向导入 Blender 适配层, 框架不依赖应用层"""
+    """纯领域与应用层不接触 MCP 与 Blender, 工具不反向导入适配层, 框架不依赖应用层"""
     adapters = (
         "bpy",
         "bmesh",
@@ -155,7 +155,7 @@ def test_layer_direction():
         "source.framework",
         "source.common",
         "source.registration",
-        "source.agent",
+        "source.mcp_server",
     )
     forbidden = {
         "common": ("source.framework", "source.tools"),

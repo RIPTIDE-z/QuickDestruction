@@ -10,7 +10,7 @@
 | 目录 | 职责 | 约束 |
 | --- | --- | --- |
 | `source/` | 插件主体代码 | 分层方向为 `tools -> framework -> common -> domain`，`blender` 为适配层；`domain`、`application` 不得导入 `bpy`、`mathutils` 或具体工具，纯 Python 下可独立测试 |
-| `host/` | 独立本地 CLI 与 MCP 宿主 | 只使用标准库和纯领域定义，不在 Blender 内启动网络或后台线程 |
+| `source/mcp_server/` | 扩展内置 MCP 协议、传输与作业运行时 | 只使用标准库和纯领域定义，不依赖 `bpy`；作业必须在独立 Blender 进程中执行 |
 | `doc/` | 插件说明文档 | 默认中文 markdown，标题清晰、依据充分 |
 | `analysis/` | 本地架构与代码分析 | 临时分析只允许写在这里 |
 | `scripts/` | 开发辅助脚本 | 如 `install.bat` 调用的安装验证脚本，不打包进插件 |
@@ -25,7 +25,7 @@
   - `domain`、`application` 不引入 Blender 适配器；`tools` 不得反向导入 `source.blender`；`framework` 不导入 `tools`、`application` 或 `blender`；`common` 不导入 `framework` 或 `tools`。
   - 工具之间不互相导入，跨工具数据经由 `common` 契约读写；禁止在工具内拼写 `_qd_` 字面量。
   - `tests/unit/test_guards.py` 用 AST 守卫上述约束，修改分层或新增跨层 import 时必须同步检查。
-- Agent-first 与后台边界：
+- MCP 与后台边界：
   - 后台任务不得依赖选区、面板或隐式 3D 游标；Blender 临时求值网格即时释放。
   - 不向工具开放任意脚本、任意路径、任意算子或源文件覆盖权限。
   - 新增写操作必须具备过期检查、受限影响范围、取消路径和独立的副本重开或文件回读验证。
@@ -49,7 +49,7 @@
 - 所有修改完毕后做一次打包和安装测试：
   - 在根目录运行 `install.bat <path_to_blender> /nopause`，以输出 `INSTALL SUCCEEDED` 且退出码为 0 为准；失败时查看 `INSTALL FAILED` 和具体 `[FAIL]` 项。
   - 只需打包不安装时运行 `<path_to_blender> -c extension build --source-dir=./source`。
-  - 宿主分发包由同版扩展 ZIP 生成：`uv run python scripts/build_agent.py <扩展ZIP>`；在仓库外的独立目录检查解压包，不能从开发仓库补导入。
+  - 项目只发布 Blender 扩展包，不生成独立 Agent 包或通用命令行工具；MCP 服务、stdio/HTTP 传输与后台作业实现随扩展打包，并在隔离目录检查解压包和冷启动回读。
 
 ## 4. 代码注释与文档规范
 

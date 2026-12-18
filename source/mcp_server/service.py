@@ -1,4 +1,4 @@
-"""唯一的任务服务, CLI 和 MCP 共用相同输入检查、权限与结果"""
+"""MCP 作业服务: 使用相同输入检查、权限与结果调度后台任务"""
 
 import base64
 import hashlib
@@ -8,7 +8,7 @@ from pathlib import Path
 from ..domain.intent import frame_file
 from .contracts import Fault, builtins_for
 from .runtime import launch, published, reconcile, worker
-from .storage import TTL, decode, digest, read, uid
+from .storage import TTL, Store, decode, digest, read, uid
 
 
 def _verified_json(path, expected):
@@ -62,11 +62,28 @@ class Service:
         return self.tools[name].invoke(args)
 
     def register(self, path):
-        """只给本地操作员的命令, 不在工具清单里暴露路径登记能力"""
+        """只供 Blender 操作员入口登记受信文件, 不在工具清单里暴露路径登记能力"""
         path = Path(path).resolve(strict=True)
         if path.suffix.lower() != ".blend" or not path.is_file():
             raise Fault("INVALID_INPUT", "Expected a trusted local blend file")
         return {"input_ref": self.store.put("input", {"path": str(path)})}
+
+    def inputs(self, _args):
+        """列出已由 Blender 操作员登记的文件, 只返回不透明引用和文件名
+
+        返回 inputs 数组, 每项含 input_ref 和 name; 不返回本地路径
+        """
+        with self.store.transaction() as db:
+            rows = db.execute(
+                "SELECT id,data FROM refs WHERE kind='input' AND expires IS NULL ORDER BY id"
+            ).fetchall()
+        inputs = []
+        for row in rows:
+            path = Path(decode(row["data"])["path"])
+            # 文件已删除或移动后不返回失效引用, 避免客户端把旧快照当成当前输入
+            if path.is_file():
+                inputs.append({"input_ref": row["id"], "name": path.name})
+        return {"inputs": inputs}
 
     def _page(self, kind, owner, values, offset=0, *, total=None):
         """对长列表做固定页长切片并生成下一页游标
@@ -651,3 +668,12 @@ class Service:
             "evidence_ref": evidence,
             **self._page("evidence", evidence, rows, offset, total=total),
         }
+
+
+def register_file(workspace, path, blender):
+    """由 Blender 操作员入口登记已保存文件并返回供 MCP 使用的不透明引用
+
+    workspace 当前用户的 MCP 作业目录, path 已保存的 blend 路径, blender Blender 可执行文件
+    成功返回含 input_ref 的字典; 文件不是可读 blend 时抛 Fault
+    """
+    return Service(Store(workspace), blender).register(path)

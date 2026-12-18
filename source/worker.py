@@ -1,4 +1,4 @@
-"""受信后台入口: 宿主指定作业目录, 只接受固定命令, 禁止反射调用"""
+"""受信后台入口: MCP 服务指定作业目录, 只接受固定命令, 禁止反射调用"""
 
 import importlib.util
 import json
@@ -42,7 +42,7 @@ def main():
             }
     finally:
         package.unregister()
-    # 仅当卸载也成功时生成结果, 宿主还要同时检查退出码
+    # 仅当卸载也成功时生成结果, MCP 服务还要同时检查退出码
     (folder / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
 
 

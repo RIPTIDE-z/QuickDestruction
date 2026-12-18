@@ -1,4 +1,4 @@
-"""本地 Agent 配置 - 生成可一键粘贴的 MCP 客户端配置与启动命令"""
+"""扩展内置 MCP 配置 - 生成客户端配置与传输启动命令"""
 
 import json
 import secrets
@@ -65,7 +65,7 @@ def _http_arguments(launch, workspace, blender, host, port, token_file=None):
 def mcp_config(python, launch, workspace, blender, *, name=SERVER_NAME):
     """生成标准 mcpServers 结构的 stdio 配置
 
-    python 用于启动宿主的 Python 解释器路径
+    python 用于启动 MCP 服务的 Python 解释器路径
     launch 启动器脚本路径
     workspace 作业工作区目录
     blender Blender 可执行文件路径

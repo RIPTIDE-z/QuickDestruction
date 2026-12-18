@@ -70,7 +70,7 @@ class StageSpec:
     shared_run: bool = False
     # 领域预设先展开, 再统一做类型和范围校验
     expand: Callable = dict
-    # 插件自己声明观测与判据, 装配层按依赖合并, 不让 Agent 客户端猜测检查项
+    # 插件自己声明观测与判据, 装配层按依赖合并, 不让 MCP 客户端猜测检查项
     probes: tuple[Probe, ...] = ()
     rules: tuple[Rule, ...] = ()
 

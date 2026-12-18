@@ -1,4 +1,4 @@
-"""本地作业与协议边界回归, 仅使用 pytest 的私有目录, 不访问用户资产"""
+"""MCP 作业与协议边界回归, 仅使用 pytest 的私有目录, 不访问用户资产"""
 
 import logging
 import sys
@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from source.agent.contracts import Fault, Tool
-from source.agent.mcp import NS, VERSION, dispatch
-from source.agent.runtime import checked_manifest, reconcile
-from source.agent.service import Service
-from source.agent.storage import Store, decode, digest, save
+from source.mcp_server.contracts import Fault, Tool
+from source.mcp_server.mcp import NS, VERSION, dispatch
+from source.mcp_server.runtime import checked_manifest, reconcile
+from source.mcp_server.service import Service
+from source.mcp_server.storage import Store, decode, digest, save
 
 LOG = logging.getLogger(__name__)
 
@@ -29,7 +29,8 @@ def test_requests(tmp_path):
     result = dispatch(service, request)["result"]
     assert result["isError"] and not result["structuredContent"]["ready"]
     assert decode(result["content"][0]["text"]) == result["structuredContent"]
-    assert "register" not in service.tools
+    assert "register" not in service.tools and "qd_inputs" in service.tools
+    assert service.call("qd_inputs", {}) == {"inputs": []}
     with pytest.raises(ValueError):
         decode('{"seed":1,"seed":2}')
     with pytest.raises(ValueError):
@@ -38,7 +39,7 @@ def test_requests(tmp_path):
 
 def test_tool_io_error_feedback(tmp_path):
     """工具内部文件系统异常应转成稳定错误码而不是协议崩溃"""
-    from source.agent.mcp import NS, VERSION
+    from source.mcp_server.mcp import NS, VERSION
 
     service = Service(Store(tmp_path), Path(sys.executable))
 
@@ -60,6 +61,20 @@ def test_tool_io_error_feedback(tmp_path):
     assert result["isError"] and result["structuredContent"]["code"] == "LOCAL_IO_ERROR"
 
 
+def test_input_listing_hides_removed_file(tmp_path):
+    """登记文件被删除后, qd_inputs 不应继续发送失效引用"""
+    LOG.info("登记临时 blend 后删除文件, 核对列表为空")
+    path = tmp_path / "source.blend"
+    path.write_bytes(b"blender")
+    service = Service(Store(tmp_path / "jobs"), Path(sys.executable))
+    entry = service.register(path)
+    assert service.inputs({})["inputs"] == [
+        {"input_ref": entry["input_ref"], "name": "source.blend"}
+    ]
+    path.unlink()
+    assert service.inputs({})["inputs"] == []
+
+
 def test_verify_profile_default(tmp_path):
     """qd_verify 的 check_profile 可省略, 文档声明的默认 full 应体现在 schema 中"""
     service = Service(Store(tmp_path), Path(sys.executable))
@@ -69,7 +84,7 @@ def test_verify_profile_default(tmp_path):
 
 
 def test_extension_tool(tmp_path):
-    """注入新工具, 校验输入、结果和同名冲突, 无需修改宿主分派逻辑"""
+    """注入新工具, 校验输入、结果和同名冲突, 无需修改 MCP 分派逻辑"""
     LOG.info("插件注入与返回值错误的拦截")
     service = Service(Store(tmp_path), Path(sys.executable))
     tool = Tool(

@@ -11,7 +11,7 @@ def describe(root, args, folder, stem):
     """固定输出主干与目录, 路径只由当前作业决定
 
     root 资产根集合
-    args 宿主校验过的导出选项
+    args MCP 服务校验过的导出选项
     folder 当前作业的输出目录
     stem 由作业分配的文件名主干
     返回 规范化配置和导出文件核验目标

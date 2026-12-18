@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..framework.agent_config import (
+from ..framework.mcp_config import (
     HTTP_HOST,
     HTTP_PATH,
     HTTP_PORT,
@@ -45,7 +45,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def _origin_allowed(origin):
-    """只允许无 Origin 的本地 CLI/工具和本机环回 Origin, 拒绝任意网页跨站调用
+    """只允许无 Origin 的本地工具和本机环回 Origin, 拒绝任意网页跨站调用
 
     origin 请求头原始值, 可为 None
     返回 允许为真
@@ -238,7 +238,7 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "QuickDestructionMCP/1.0"
 
     def log_message(self, _format, *_args):
-        """协议请求不写访问日志到 stdout, 避免干扰宿主"""
+        """协议请求不写访问日志到 stdout, 避免干扰 MCP 客户端"""
         return
 
     def _send(self, status, payload=None, *, content_type=None, extra=None):

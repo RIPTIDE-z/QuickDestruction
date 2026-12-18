@@ -88,7 +88,7 @@ def read(path):
 
 
 class Store:
-    """每个私有工作区只服务一个本地安全主体, Agent 只接收不透明引用"""
+    """每个私有工作区只服务一个本地安全主体, MCP 客户端只接收不透明引用"""
 
     def __init__(self, root):
         self.root = Path(root).resolve()

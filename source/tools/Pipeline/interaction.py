@@ -12,7 +12,9 @@ from bpy.types import Menu, Operator, Panel
 from ...common import asset, busy
 from ...common.translate import tr, tr_report
 from ...framework import pipeline
-from ...framework.agent_config import (
+from ...framework.constants import CONTEXT as FRAMEWORK_CONTEXT
+from ...framework.longtask import LongTaskOperator
+from ...framework.mcp_config import (
     HTTP_HOST,
     HTTP_PORT,
     ensure_http_token,
@@ -25,8 +27,6 @@ from ...framework.agent_config import (
     state_path,
     token_path,
 )
-from ...framework.constants import CONTEXT as FRAMEWORK_CONTEXT
-from ...framework.longtask import LongTaskOperator
 from ...framework.operators import ToolOperator
 from ...framework.ui import (
     ToolPanel,
@@ -36,6 +36,7 @@ from ...framework.ui import (
     primary_button,
     selected_assets,
 )
+from ...mcp_server.service import register_file
 from .api import inspect_geometry
 from .constants import CONTEXT, TOOL_ID
 
@@ -85,18 +86,18 @@ class QD_PIPELINE_OT_inspect(ToolOperator, Operator):
             )
 
 
-def _agent_launch_paths():
-    """拼出本地 Agent 启动所需的解释器, 启动器和工作区路径
+def _mcp_launch_paths():
+    """拼出扩展内置 MCP 服务所需的解释器、启动器、工作区和 Blender 路径
 
     Blender 上下文不参与路径推导
     返回 (Python 路径, launch.py 路径, 工作区目录, Blender 路径)
     """
     root = package_root_for(__file__)
-    launch = root / "agent" / "launch.py"
+    launch = root / "mcp_server" / "launch.py"
     if not launch.is_file():
         raise FileNotFoundError(str(launch))
     # 作业目录放在当前用户的 Blender 配置目录下, 不依赖当前 blend 文件所在路径
-    workspace = bpy.utils.user_resource("CONFIG", path="QuickDestruction/agent-jobs", create=True)
+    workspace = bpy.utils.user_resource("CONFIG", path="QuickDestruction/mcp-jobs", create=True)
     return sys.executable, launch, workspace, bpy.app.binary_path
 
 
@@ -106,32 +107,56 @@ class QD_PIPELINE_OT_copy_mcp_config(ToolOperator, Operator):
     bl_idname = "qd_pipeline.copy_mcp_config"
     bl_label = "Copy MCP Config"
     bl_description = (
-        "Copy a ready-to-paste MCP client configuration for the local QuickDestruction Agent host"
+        "Copy a ready-to-paste configuration for the embedded QuickDestruction MCP server"
     )
     bl_translation_context = CONTEXT
     bl_options: ClassVar[set[str]] = {"INTERNAL"}
 
     def run(self, context):
         """生成并复制 MCP 配置 JSON"""
-        python, launch, workspace, blender = _agent_launch_paths()
+        python, launch, workspace, blender = _mcp_launch_paths()
         context.window_manager.clipboard = mcp_config(python, launch, workspace, blender)
         return tr_report(CONTEXT, "Copied MCP configuration to clipboard")
 
 
-class QD_PIPELINE_OT_copy_start_command(ToolOperator, Operator):
-    """把可直接粘贴到 PowerShell 运行的 Agent 启动命令复制到剪贴板"""
+class QD_PIPELINE_OT_register_mcp_input(ToolOperator, Operator):
+    """登记当前已保存的 blend 文件供 MCP 检查, 工具不接收任意路径"""
 
-    bl_idname = "qd_pipeline.copy_start_command"
-    bl_label = "Copy Start Command"
-    bl_description = "Copy a PowerShell command that starts the local QuickDestruction Agent host"
+    bl_idname = "qd_pipeline.register_mcp_input"
+    bl_label = "Register Blend for MCP"
+    bl_description = (
+        "Register the saved current blend file for an MCP client without exposing its path"
+    )
     bl_translation_context = CONTEXT
     bl_options: ClassVar[set[str]] = {"INTERNAL"}
 
     def run(self, context):
-        """生成并复制 Agent 启动命令"""
-        python, launch, workspace, blender = _agent_launch_paths()
+        """把当前已保存的文件写入私有作业区并复制不透明引用"""
+        path = Path(bpy.data.filepath)
+        if not path.is_file() or path.suffix.lower() != ".blend":
+            return tr_report(CONTEXT, "Save the blend file before registering it for MCP")
+        _python, _launch, workspace, blender = _mcp_launch_paths()
+        entry = register_file(workspace, path, blender)
+        context.window_manager.clipboard = json.dumps(entry, ensure_ascii=False)
+        return tr_report(CONTEXT, "Copied MCP input reference to clipboard")
+
+
+class QD_PIPELINE_OT_copy_start_command(ToolOperator, Operator):
+    """把可直接粘贴到 PowerShell 运行的 MCP stdio 启动命令复制到剪贴板"""
+
+    bl_idname = "qd_pipeline.copy_start_command"
+    bl_label = "Copy Start Command"
+    bl_description = (
+        "Copy a PowerShell command that starts the embedded QuickDestruction MCP server"
+    )
+    bl_translation_context = CONTEXT
+    bl_options: ClassVar[set[str]] = {"INTERNAL"}
+
+    def run(self, context):
+        """生成并复制 MCP stdio 启动命令"""
+        python, launch, workspace, blender = _mcp_launch_paths()
         context.window_manager.clipboard = start_command(python, launch, workspace, blender)
-        return tr_report(CONTEXT, "Copied Agent start command to clipboard")
+        return tr_report(CONTEXT, "Copied MCP start command to clipboard")
 
 
 def _http_connection(workspace):
@@ -166,7 +191,7 @@ class QD_PIPELINE_OT_copy_http_config(ToolOperator, Operator):
 
     def run(self, context):
         """生成并复制 HTTP MCP 配置 JSON, 必要时创建本地 token"""
-        _python, _launch, workspace, _blender = _agent_launch_paths()
+        _python, _launch, workspace, _blender = _mcp_launch_paths()
         url, _token_file, token = _http_connection(workspace)
         context.window_manager.clipboard = http_mcp_config(url, token)
         return tr_report(CONTEXT, "Copied HTTP MCP configuration to clipboard")
@@ -183,7 +208,7 @@ class QD_PIPELINE_OT_copy_http_start_command(ToolOperator, Operator):
 
     def run(self, context):
         """生成并复制 HTTP 服务启动命令"""
-        python, launch, workspace, blender = _agent_launch_paths()
+        python, launch, workspace, blender = _mcp_launch_paths()
         context.window_manager.clipboard = http_start_command(
             python, launch, workspace, blender, host=HTTP_HOST, port=HTTP_PORT
         )
@@ -472,9 +497,10 @@ class QD_PIPELINE_PT_main(ToolPanel, Panel):
         row = layout.row()
         row.enabled = bool(roots or recipe_sources) and not running
         row.operator(QD_PIPELINE_OT_purge.bl_idname, icon="TRASH")
-        agent_row = layout.row(align=True)
-        agent_row.operator(QD_PIPELINE_OT_copy_mcp_config.bl_idname, icon="COPYDOWN")
-        agent_row.operator(QD_PIPELINE_OT_copy_start_command.bl_idname, icon="CONSOLE")
+        mcp_row = layout.row(align=True)
+        mcp_row.operator(QD_PIPELINE_OT_register_mcp_input.bl_idname, icon="FILE_TICK")
+        mcp_row.operator(QD_PIPELINE_OT_copy_mcp_config.bl_idname, icon="COPYDOWN")
+        mcp_row.operator(QD_PIPELINE_OT_copy_start_command.bl_idname, icon="CONSOLE")
         http_row = layout.row(align=True)
         http_row.operator(QD_PIPELINE_OT_copy_http_config.bl_idname, icon="URL")
         http_row.operator(QD_PIPELINE_OT_copy_http_start_command.bl_idname, icon="PLAY")

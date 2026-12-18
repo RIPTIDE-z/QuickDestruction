@@ -1,34 +1,30 @@
-# Agent 宿主与 MCP 参考
+# MCP 服务参考
 
-本文面向开发者和集成方，说明本地 Agent 宿主、CLI、MCP 工具与证据格式。普通使用说明见[Agent 工作流](../使用说明/08-Agent工作流.md)。
-宿主实现位于 `source/agent/`，随插件扩展一起分发，不需要单独部署后端。
+本文面向开发者和集成方，说明扩展内置 MCP 服务、工具与证据格式。普通使用说明见[MCP 工作流](../使用说明/08-MCP工作流.md)。
+服务实现位于 `source/mcp_server/`，随插件扩展一起分发；项目不再提供独立分发包或通用命令行接口。
 
 
-通过本地宿主操作已经保存的可信场景。Blender 里的 N 面板仍可继续使用；两种入口共享产物插件、参数校验以及网格、物理、模拟和绑定实现。后台读取的是磁盘上的文件版本，看不到未保存的编辑。
+通过 MCP 操作已经保存的可信场景。Blender 里的 N 面板仍可继续使用；两种入口共享产物插件、参数校验以及网格、物理、模拟和绑定实现。后台读取的是磁盘上的文件版本，看不到未保存的编辑。
 
 ## 首次运行
 
-需要 Python 3.13 和 Blender 5.2。在仓库里，从根目录运行；使用独立分发包时，先解压并进入解压后的目录。准备一个只有一个场景、一个视图层的自包含 blend 文件。源网格应当有面、封闭且不自相交，并选择本地、独立、未隐藏的原始网格。先处理父级、修改器、形态键、外链和已有刚体。已有驱动会影响计算结果。不要打开不受信任的文件；禁用自动脚本并不能隔离文件系统。
+需要 Python 3.13 和 Blender 5.2。准备一个只有一个场景、一个视图层的自包含 blend 文件，并在 Blender 面板登记已保存文件。源网格应当有面、封闭且不自相交，并选择本地、独立、未隐藏的原始网格。先处理父级、修改器、形态键、外链和已有刚体。已有驱动会影响计算结果。不要打开不受信任的文件；禁用自动脚本并不能隔离文件系统。
 
-下面是 PowerShell 示例。把路径换成自己的受信文件，并确保输出目录是当前用户的私有目录。作业和证据默认保存在其中，不会自动清理。
+以下工具参数通过 MCP 客户端发送。文件只能由 Blender 操作员入口登记，工具只接受 `input_ref`；作业和证据默认保存在当前用户的 Blender 配置目录下，不会自动清理。
 
-```powershell
-$blender = 'C:\Program Files\Blender Foundation\Blender 5.2\blender.exe'
-$workspace = Join-Path $env:LOCALAPPDATA 'QuickDestruction\jobs'
-$launch = (Get-ChildItem -Recurse -Filter launch.py | Where-Object { $_.FullName -like '*agent*' } | Select-Object -First 1).FullName
-$arguments = @($launch,'--workspace',$workspace,'--blender',$blender)
-$inputFile = 'D:\Scenes\wall.blend'
-$registered = python @arguments register $inputFile | ConvertFrom-Json
-function Invoke-DestructionTool($name, $parameters) {
-    $reply = $parameters | ConvertTo-Json -Depth 12 -Compress | python @arguments call $name
-    if ($LASTEXITCODE -ne 0) { throw "调用 $name 失败" }
-    $reply | ConvertFrom-Json
-}
-$scene = Invoke-DestructionTool qd_inspect @{ input_ref=$registered.input_ref }
+先调用 `qd_inputs` 查看操作员登记的文件引用，再用 `input_ref` 调用 `qd_inspect`。以下 JSON 可发送给任意 MCP 客户端：
+
+```json
+{"name":"qd_inspect","arguments":{"input_ref":"<登记返回的 input_ref>"}}
+```
+
+得到检查结果 `$scene` 后，规划参数如下。示例变量用于说明字段关系，不是命令行接口：
+
+```text
 $scene.sources | Format-Table label, eligible, vertices, blockers
 $wall = @($scene.sources | Where-Object { $_.label -eq 'Wall' -and $_.eligible })
-if ($wall.Count -ne 1) { throw '需要唯一且可处理的 Wall' }
-$plan = Invoke-DestructionTool qd_plan_fracture @{
+1 个符合条件的 Wall 对应唯一 source_ref
+plan: qd_plan_fracture @{
     snapshot_ref=$scene.snapshot_ref
     source_ref=$wall[0].source_ref
     seed=42
@@ -37,14 +33,14 @@ $plan = Invoke-DestructionTool qd_plan_fracture @{
 $plan
 ```
 
-确认计划后，在同一个 PowerShell 会话中提交。种子上限并不保证最终碎块数量。若要串联模拟与绑定，先用 `python @arguments list` 查看 `qd_plan_build` 的完整参数。
+确认计划后，在同一个 MCP 会话中提交。种子上限并不保证最终碎块数量；`tools/list` 返回 `qd_plan_build` 的完整参数。
 
-```powershell
+```text
 $key = [guid]::NewGuid().ToString()
-$job = Invoke-DestructionTool qd_run @{ plan_ref=$plan.plan_ref; request_key=$key }
+job: qd_run @{ plan_ref=$plan.plan_ref; request_key=$key }
 do {
     Start-Sleep -Seconds 2
-    $result = Invoke-DestructionTool qd_job @{ request_key=$key }
+    result: qd_job @{ request_key=$key }
     $result.job_state
 } while ($result.job_state -in 'accepted','running','verifying','cancel_requested')
 $result | ConvertTo-Json -Depth 12
@@ -53,7 +49,7 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 }
 ```
 
-不要把这次意图键用于另一个计划。提交后如果连接断开，用同一个键查询；不要为了消除超时提示而连续新建任务。建议把作业键保存到自己的任务记录里。取消命令是 `Invoke-DestructionTool qd_cancel @{ job_ref=$job.job_ref }`，以最终状态为准。一个工作区同时只接受一个计算作业。
+不要把这次意图键用于另一个计划。提交后如果连接断开，用同一个键查询；不要为了消除超时提示而连续新建任务。建议把作业键保存到自己的任务记录里。取消时调用 `qd_cancel` 并传入 `job_ref`，以最终状态为准。一个工作区同时只接受一个计算作业。
 
 单源破碎预检会返回处理对象、将执行的产物、验收项和构建摘要。版本升级或扩展源码变更后，不要把旧任务当成当前构建的实测结果。收到 `BUILD_CHANGED` 时，保留原有成果，用对应构建继续编辑，或从原始输入重新规划。后台不会自动把手工编辑迁移到新构建。
 
@@ -61,26 +57,27 @@ if ($result.publication -eq 'published' -and $result.artifact_ref) {
 
 ### stdio
 
-把 MCP 客户端命令设为 Python 3.13，参数指向扩展内 `agent/launch.py`，参数等价于 `python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> serve`。使用本地 stdio 和 2026-07-28 修订。
+把 MCP 客户端命令设为 Blender 自带的 Python，参数指向扩展内 `mcp_server/launch.py`，参数等价于 `python <扩展目录>/mcp_server/launch.py --workspace <目录> --blender <Blender> serve`。使用本地 stdio 和 2026-07-28 修订。面板的“复制 MCP 配置”会生成实际路径。
 
 ### Streamable HTTP 常驻服务
 
 需要在多个客户端间共享一套本地服务时，改用：
 
 ```text
-python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> http --host 127.0.0.1 --port 8765
+python <扩展目录>/mcp_server/launch.py --workspace <目录> --blender <Blender> http --host 127.0.0.1 --port 8765
 ```
 
 - 端点固定为 `http://<host>:<port>/mcp`；`--host` 只接受环回地址（默认 `127.0.0.1`）。
 - 首次启动会在工作区生成高熵 token 文件 `<workspace>/.http-token`，服务状态写入 `<workspace>/.http-state.json`（含实际 URL、端口和 PID，不包含 token）。
 - 每个 HTTP 请求都需携带 `Authorization: Bearer <token>`；同时校验 `Host` 与 `Origin`，只允许本机环回来源，拒绝任意网页跨站调用。
 - 默认每 60 秒最多 180 个请求、请求体上限 4 MiB、同步 worker 并发 2；请求带 `Accept: text/event-stream` 时按 SSE 返回单条响应，否则返回 JSON。通知请求返回 HTTP 202 且无响应体。
-- HTTP 传输与 stdio 共用 `source/agent/mcp.py` 的协议分发、工具契约、`Service` 和 `Store`。`Mcp-Session-Id` 只用于传输会话复用，不是身份凭证；客户端断开连接不会取消已受理的作业，取消仍需 `qd_cancel`。
-- 启动命令和 HTTP 客户端配置可通过 Blender 面板的“复制 HTTP 启动命令”与“复制 HTTP MCP 配置”生成。调用者需要从操作员那里取得 `input_ref`；不开放让模型自行登记路径、修改源码、执行表达式或指定覆盖文件的工具。旧握手客户端请使用 CLI。不要在多个互不信任的用户之间共用工作区。
+- HTTP 传输与 stdio 共用 `source/mcp_server/mcp.py` 的协议分发、工具契约、`Service` 和 `Store`。`Mcp-Session-Id` 只用于传输会话复用，不是身份凭证；客户端断开连接不会取消已受理的作业，取消仍需 `qd_cancel`。
+- 启动命令和 HTTP 客户端配置由 Blender 面板生成。`qd_inputs` 只公开操作员登记的文件名和 `input_ref`，不开放让模型自行登记路径、修改源码、执行表达式或指定覆盖文件的工具。不要在多个互不信任的用户之间共用工作区。
 
 | 任务 | 操作与下一步 |
 |---|---|
-| 看场景 | qd_inspect。返回的源引用随快照绑定，15 分钟后需要重新检查。next_cursor 非空时继续传入相同的 input_ref 和 cursor |
+| 选文件 | qd_inputs。只列出操作员已登记的文件引用与文件名，不返回本地路径 |
+| 看场景 | qd_inspect。传入登记返回的 input_ref；返回的源引用随快照绑定，15 分钟后需要重新检查。next_cursor 非空时继续传入相同的 input_ref 和 cursor |
 | 只切割 | qd_plan_fracture。适用于单源 CUT，预检会拒绝非封闭或自相交的网格 |
 | 构建作品 | qd_plan_build。选择 CUT、PARTS 或 UV_ISLANDS，指定终点 fracture、physics、simulation 或 rig；模拟默认从 0 帧开始，可以指定 frame_start。没有驱动、使用自然下落时可选 FREE。可以传 additional_sources 让多个源同组计算，PARTS 会把多源合并为一个资产 |
 | 修改已发布版本 | qd_plan_update。传 artifact_ref 和需要调整的参数。查看 execute 与 reused；保留旧版文件，派生版本使用新的意图键 |
@@ -89,7 +86,7 @@ python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> h
 | 执行 | qd_run。所有计划都必须在有效期内首次提交；拿到作业编号并不代表成功 |
 | 检查 | qd_job。先看 execution、verification、publication，再看 checks。附带 evidence_ref 可以展开每个碎块或轨迹的明细 |
 | 复核 | qd_verify。artifact_ref 必须是成功发布作业返回的成果引用，不能传 qd_inspect 的资产引用。check_profile 可省略，默认 full；fracture_basic 只验收几何，full 会复查该交付目标的依赖。复核不会生成新模型 |
-| 方案差异 | qd_compare。输入两个同源、同宿主、同帧、同目标的产物编号，差值方向是右减左 |
+| 方案差异 | qd_compare。输入两个同源、服务版本、同帧、同目标的产物编号，差值方向是右减左 |
 | 单帧快照 | qd_view。传已发布模型的 artifact_ref、frame、view。按当前碎块姿态单独取景，适合放大查看细节 |
 | 整段审阅 | qd_plan_animation 规划连续帧和视角。qd_run 提交，qd_job 跟踪并查看验收，qd_frame 取回原始帧号对应的图片和实测数据 |
 | 受控试验 | qd_plan_experiment。传 snapshot_ref、source_ref、seed、limits、minimum、maximum。limits 是 2 到 4 个不同的种子上限；试验总预算 180 秒，按实际有效块数过滤，合格者优先推荐三角形更少的方案 |
@@ -100,7 +97,7 @@ python <扩展目录>/agent/launch.py --workspace <目录> --blender <Blender> h
 
 先区分要破碎的物体和负责撞击的物体。前者用 `sources` 中的 `source_ref`，后者用 `driver_candidates` 中的 `object_ref`。模型作为破碎源被标为 `EVALUATED_INPUT` 时，仍可能适合作为碰撞体；请检查 `can_collider`、`has_action` 和已有的 `drivers`。三份列表共用 `next_cursor`，每页各最多 32 项；跨页选择时必须保留同一个快照。`driver_fields` 列出各角色允许的 `params`。
 
-下面沿用上文的 PowerShell 函数。假设场景里有一个中心在 (0,0,3) 附近的 `Wall` 和一个独立的网格 `Ram`。示例在 `Ram` 没有动作时创建动画；如果它已有 K 帧动画、父级或骨架运动，可以直接沿用，只需省略 `motion`。请按模型尺寸调整坐标。
+下面沿用上文的 `$scene` 和登记文件。假设场景里有一个中心在 (0,0,3) 附近的 `Wall` 和一个独立的网格 `Ram`。示例在 `Ram` 没有动作时创建动画；如果它已有 K 帧动画、父级或骨架运动，可以直接沿用，只需省略 `motion`。请按模型尺寸调整坐标。
 
 ```powershell
 $ram = @($scene.driver_candidates | Where-Object { $_.label -eq 'Ram' -and $_.can_collider })
@@ -124,7 +121,7 @@ if (-not $ram[0].has_action) {
         @{ frame=14; location=@(2,0,3); rotation=@(0,0.9,1.6) }
     )
 }
-$plan = Invoke-DestructionTool qd_plan_build @{
+$plan = qd_plan_build {
     snapshot_ref=$scene.snapshot_ref
     source_ref=$wall[0].source_ref
     target='rig'
@@ -164,7 +161,7 @@ $plan.motion_targets
 所有角色都可以通过 `params.enabled` 切换启用状态。更新时使用 `qd_plan_update`，传 `artifact_ref` 和本次要修改的 `forces`。传回原驱动的 `object_ref` 可以只修改部分参数；省略引用并给出创建参数会新增驱动。旧驱动不会因为其他参数更新而重复创建。`driver` 简写和 `forces` 互斥。
 
 ```powershell
-$update = Invoke-DestructionTool qd_plan_update @{
+$update = qd_plan_update {
     artifact_ref=$result.artifact_ref
     forces=@(@{
         role='COLLIDER'
@@ -186,10 +183,10 @@ $update.execute
 
 ## 逐帧、多角度审阅破碎动画
 
-先准备已烘焙的作品。只完成 `qd_plan_fracture` 的示例没有动画。下面沿用前文的 PowerShell 函数、`$workspace` 和 `$result`，要求 `$result` 来自目标为 `simulation` 或 `rig` 的成功构建。
+先准备已烘焙的作品。只完成 `qd_plan_fracture` 的示例没有动画。下面沿用前文的 `$scene`、`$workspace` 和 `$result`，要求 `$result` 来自目标为 `simulation` 或 `rig` 的成功构建。
 
 ```powershell
-$review = Invoke-DestructionTool qd_plan_animation @{
+$review = qd_plan_animation {
     artifact_ref=$result.artifact_ref
     subject='fragments'
     views=@('front','right','top','iso')
@@ -212,16 +209,16 @@ $review.estimated_bytes
 
 ```powershell
 $reviewKey = [guid]::NewGuid().ToString()
-$reviewJob = Invoke-DestructionTool qd_run @{ plan_ref=$review.plan_ref; request_key=$reviewKey }
+$reviewJob = qd_run @{ plan_ref=$review.plan_ref; request_key=$reviewKey }
 do {
     Start-Sleep -Seconds 1
-    $report = Invoke-DestructionTool qd_job @{ job_ref=$reviewJob.job_ref }
+    $report = qd_job @{ job_ref=$reviewJob.job_ref }
     $report.job_state
     $report.progress
 } while ($report.job_state -in 'accepted','running','verifying','cancel_requested')
 if ($report.publication -eq 'published' -and $report.verification -eq 'passed') {
     Join-Path $workspace "$($report.job_ref)\published\index.html"
-    $shot = Invoke-DestructionTool qd_frame @{
+    $shot = qd_frame @{
         job_ref=$report.job_ref
         frame=$report.timeline.start
         view=$report.timeline.views[0]
@@ -236,9 +233,9 @@ if ($report.publication -eq 'published' -and $report.verification -eq 'passed') 
 }
 ```
 
-打开输出的 `index.html`：左右键逐帧，空格播放，点击单个画面放大；逐帧 PNG 位于同级的 `frames/` 子目录。复制时带上整个 `published` 目录；不要把额外文件写进交付目录，宿主会核对文件集合。各方向在本段内锁定镜头，不同作业的取景可能不同。图片是碎块分色检查图，保留透明背景，不含原场景的灯光、材质外观和无关物体。
+打开输出的 `index.html`：左右键逐帧，空格播放，点击单个画面放大；逐帧 PNG 位于同级的 `frames/` 子目录。复制时带上整个 `published` 目录；不要把额外文件写进交付目录，MCP 服务会核对文件集合。各方向在本段内锁定镜头，不同作业的取景可能不同。图片是碎块分色检查图，保留透明背景，不含原场景的灯光、材质外观和无关物体。
 
-Agent 可以先看 `qd_job` 的报告，再用同一个 `job_ref` 和 `evidence_ref` 翻页查看明细。MCP 的 `qd_frame` 在 `content` 内返回图片，CLI 在 `image.data` 内返回 Base64。`motion.displaced` 表示当前偏离静止姿态的块数，包含只旋转的块；最大位移以 Blender 单位计。`skin` 只覆盖可映射且已显示的碎块，空数组表示该帧没有蒙皮测量。连续相同画面可能来自起动前的静止。
+MCP 客户端可以先看 `qd_job` 的报告，再用同一个 `job_ref` 和 `evidence_ref` 翻页查看明细。`qd_frame` 在 `content` 内返回图片。`motion.displaced` 表示当前偏离静止姿态的块数，包含只旋转的块；最大位移以 Blender 单位计。`skin` 只覆盖可映射且已显示的碎块，空数组表示该帧没有蒙皮测量。连续相同画面可能来自起动前的静止。
 
 如果独立回读完成但验收失败，用 `first_issues` 里的 `frame`、`view` 调 `qd_frame`；`image_status` 为 `diagnostic` 的图片仅供排查。空图、贴边、投影不符、锚定漂移或蒙皮超差都会阻止发布。中断、文件缺失或提前失败时可能没有可读图片。工程检查通过后，仍须审看动作节奏、遮挡与穿插。
 
@@ -262,4 +259,4 @@ Agent 可以先看 `qd_job` 的报告，再用同一个 `job_ref` 和 `evidence_
 
 `qd_plan_export` 在 `pose_samples` 中列出每个 FBX 的姿态对照帧数。动画文件回读会检查层级、非空网格、动作区间和各动画通道的整数帧覆盖。默认对照首、中、末帧的骨骼世界形变矩阵和蒙皮世界包围盒；传入 `"all_frames": true` 可以逐帧对照。分量绝对误差上限为 0.001。一次计划最多传输 200 万个样本分量，超出时会拒绝计划。静态终局文件没有骨架动画，只检查结构。仍需在目标引擎内验证导入效果。
 
-格式 3 使用独立的资产 ID 和版本 ID。旧格式没有迁移脚本；请保留旧文件，并用原始模型创建新作品。首次生成时，宿主会检查原始文件摘要以及场景对象的几何、变换、可见性和材质槽，允许副本隐藏源物体，但不会修改已登记的原始文件。失败诊断和未发布的候选可能留在作业目录里，不能把它们当作正式成果。
+格式 3 使用独立的资产 ID 和版本 ID。旧格式没有迁移脚本；请保留旧文件，并用原始模型创建新作品。首次生成时，MCP 服务会检查原始文件摘要以及场景对象的几何、变换、可见性和材质槽，允许副本隐藏源物体，但不会修改已登记的原始文件。失败诊断和未发布的候选可能留在作业目录里，不能把它们当作正式成果。

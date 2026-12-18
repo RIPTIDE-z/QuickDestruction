@@ -98,7 +98,7 @@ def main(argv):
             command = blender_command(blender, TESTS / test, background=True)
             results.append(run(f"{name}: {test}", command))
         results.append(
-            run(f"{name}: Agent stdio", [sys.executable, str(TESTS / "verify_agent.py"), blender])
+            run(f"{name}: MCP stdio", [sys.executable, str(TESTS / "verify_mcp.py"), blender])
         )
         if "--skip-ui" not in flags:
             for test in UI_TESTS:
